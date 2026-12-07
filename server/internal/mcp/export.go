@@ -33,10 +33,21 @@ func (s *Service) PrepareExport(ctx context.Context, userID, builtinURL, format 
 	if err != nil {
 		return nil, "", nil, err
 	}
+	return s.prepareExport(ctx, userID, builtinURL, format, servers)
+}
+
+func (s *Service) prepareExport(ctx context.Context, userID, builtinURL, format string, servers []*MCPServer) (*ClientConfig, string, []string, error) {
+	principal, err := s.Principal(ctx, userID)
+	if err != nil {
+		return nil, "", nil, err
+	}
 	result := &ClientConfig{MCPServers: map[string]*ClientServer{}}
 	var builtinName string
 	var warnings []string
 	for _, srv := range servers {
+		if !srv.CanExport(principal) {
+			return nil, "", nil, fmt.Errorf("无权导出所选 MCP 服务")
+		}
 		name := strings.TrimSpace(srv.Name)
 		if name == "" {
 			return nil, "", nil, fmt.Errorf("服务 %s 缺少名称，请先编辑服务", srv.ID)
@@ -133,6 +144,55 @@ func (s *Service) PrepareExport(ctx context.Context, userID, builtinURL, format 
 		result.MCPServers[name] = entry
 	}
 	return result, builtinName, warnings, nil
+}
+
+type ExportSelection struct {
+	ServerID     string `json:"server_id"`
+	CredentialID string `json:"credential_id"`
+}
+
+// Personal exports never inherit shared secrets, employee identities or the
+// administrator's export choice. An empty credential is an explicit choice.
+func (s *Service) PreparePersonalExport(ctx context.Context, userID, builtinURL, format string, selections []ExportSelection) (*ClientConfig, string, []string, error) {
+	if len(selections) == 0 || len(selections) > 100 {
+		return nil, "", nil, fmt.Errorf("请选择 1 至 100 个 MCP 服务")
+	}
+	principal, err := s.Principal(ctx, userID)
+	if err != nil {
+		return nil, "", nil, err
+	}
+	servers := make([]*MCPServer, 0, len(selections))
+	seen := map[string]bool{}
+	for _, selection := range selections {
+		if seen[selection.ServerID] {
+			return nil, "", nil, fmt.Errorf("不能重复选择同一服务")
+		}
+		seen[selection.ServerID] = true
+		srv, err := s.store.GetServer(ctx, selection.ServerID)
+		if err != nil || srv.Status != StatusActive {
+			return nil, "", nil, fmt.Errorf("所选 MCP 服务不存在或已停用")
+		}
+		if !srv.CanExport(principal) {
+			return nil, "", nil, fmt.Errorf("无权导出所选 MCP 服务")
+		}
+		copy := *srv
+		copy.Config = map[string]any{"export_credential_id": selection.CredentialID}
+		if _, builtin := mcpauth.FindBuiltin(srv.ID); !builtin {
+			// Command arguments and URL queries may contain administrator secrets.
+			if srv.Transport == TransportStdio {
+				return nil, "", nil, fmt.Errorf("服务 %s 使用本地命令，请由管理员提供不含共享密钥的客户端配置", srv.Name)
+			}
+			if u, e := url.Parse(srv.Endpoint); e != nil || u.RawQuery != "" {
+				return nil, "", nil, fmt.Errorf("服务 %s 的地址含查询参数，请管理员将认证迁移到个人凭证后导出", srv.Name)
+			}
+		}
+		servers = append(servers, &copy)
+	}
+	config, builtin, warnings, err := s.prepareExport(ctx, userID, builtinURL, format, servers)
+	if err == nil {
+		warnings = append(warnings, "第三方服务仅使用本次选择的本人凭证，不包含服务配置中的共享请求头、环境变量或员工凭证。")
+	}
+	return config, builtin, warnings, err
 }
 
 func (s *Service) exportCredential(ctx context.Context, srv *MCPServer, userID string) (string, error) {

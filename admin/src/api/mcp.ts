@@ -42,6 +42,12 @@ export function listMCPExportTokens() {
 }
 
 export type MCPServer = {
+  created_by: string
+  access_roles: string[]
+  export_roles: string[]
+  can_manage: boolean
+  can_access: boolean
+  can_export: boolean
   id: string
   name: string
   description: string
@@ -105,6 +111,8 @@ export async function getMCPServer(id: string): Promise<{ server: MCPServer }> {
 
 export async function createMCPServer(data: {
   id?: string
+  access_roles?: string[]
+  export_roles?: string[]
   name: string
   description?: string
   transport: 'http' | 'sse' | 'stdio'

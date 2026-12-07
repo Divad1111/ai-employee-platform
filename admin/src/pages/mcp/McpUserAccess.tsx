@@ -45,7 +45,7 @@ export function McpUserAccess({ userId, isSelf, canManage }: {
       <div className="panel-header">
         <div>
           <h2 id="external-mcp-title">外部 MCP 授权</h2>
-          <p>统一管理工作流与工作采集器授权。默认只读；两个服务各自签发凭证，读写权限不包含删除。</p>
+          <p>导出内置及第三方 MCP。内置服务默认只读；管理员可分别授予读写权限（不含删除），第三方服务使用本人的 Key。</p>
         </div>
       </div>
       <div style={{ padding: '0 1.1rem 1.1rem' }}>
@@ -58,7 +58,7 @@ export function McpUserAccess({ userId, isSelf, canManage }: {
           {collectorWrite ? '收回采集器写权限' : '授予采集器写权限'}
         </button>}
         {isSelf && <>
-          <p className="form-hint">为每个客户端创建独立凭证，有效期 90 天。配置下载后即可交给外部客户端，凭证明文仅在创建时返回。第三方服务的权限仍由对应服务管理。</p>
+          <p className="form-hint">为每个客户端创建独立凭证，默认有效期 90 天，导出时可勾选长期凭证。配置下载后即可交给外部客户端，凭证明文仅在创建时返回。第三方服务的权限仍由对应服务管理。</p>
           <McpExportActions key={`${userId}-${revision}`} selfService disabled={busy}
             onMessage={setMessage} onError={setError} />
         </>}

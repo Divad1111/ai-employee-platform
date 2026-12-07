@@ -18,6 +18,7 @@ import {
 import { PageFeatureGuide } from '../../components/PageFeatureGuide'
 import { StatusBadge } from '../../components/StatusBadge'
 import { McpExportActions } from './McpExportActions'
+import { McpRoleSelector, mcpRoleSummary, type McpRole } from './McpRoleSelector'
 import {
   IconKey,
   IconPlug,
@@ -37,9 +38,12 @@ type SimpleUser = {
 }
 
 export function McpServersPage() {
-  const { canAll } = usePerm()
-  const canWriteServer = canAll('workflow.write')
-  const canDeleteServer = canAll('workflow.delete')
+  const { canAll, can, ready } = usePerm()
+  const canWriteServer = can('mcp.create')
+  const [roles, setRoles] = useState<McpRole[]>([])
+  const [serverAccess, setServerAccess] = useState<string[]>([])
+  const [serverExport, setServerExport] = useState<string[]>([])
+  const [serverError, setServerError] = useState('')
   const [tab, setTab] = useState<Tab>('servers')
   const [servers, setServers] = useState<MCPServer[]>([])
   const [credentials, setCredentials] = useState<Credential[]>([])
@@ -56,7 +60,6 @@ export function McpServersPage() {
   const [serverTransport, setServerTransport] = useState<'http' | 'sse' | 'stdio'>('http')
   const [serverEndpoint, setServerEndpoint] = useState('')
   const [serverHeaders, setServerHeaders] = useState('')
-  const [serverExportCredential, setServerExportCredential] = useState('auto')
 
   // Credential Modal
   const [showCredModal, setShowCredModal] = useState(false)
@@ -87,11 +90,13 @@ export function McpServersPage() {
     setLoading(true)
     setError('')
     try {
-      const [sRes, cRes, uRes] = await Promise.all([
+      const [sRes, cRes, uRes, rRes] = await Promise.all([
         listMCPServers(),
-        listCredentials(),
-        apiGet<{ items: SimpleUser[] }>('/users').catch(() => ({ items: [] })),
+        can('workflow.read') ? listCredentials() : Promise.resolve({ items: [] }),
+        canAll('user.read') ? apiGet<{ items: SimpleUser[] }>('/users').catch(() => ({ items: [] })) : Promise.resolve({ items: [] }),
+        apiGet<{ items: McpRole[] }>('/me/mcp-roles'),
       ])
+      setRoles(rRes.items || [])
       setServers(sRes.items || [])
       setCredentials(cRes.items || [])
       setUsers(uRes.items || [])
@@ -103,35 +108,35 @@ export function McpServersPage() {
   }
 
   useEffect(() => {
-    void loadData()
-  }, [])
+    if (ready) void loadData()
+  }, [ready])
 
   function openCreateServer() {
     setEditingServer(null)
+    setServerAccess([]); setServerExport([]); setServerError('')
     setServerName('')
     setServerDesc('')
     setServerTransport('http')
     setServerEndpoint('')
     setServerHeaders('')
-    setServerExportCredential('auto')
     setShowServerModal(true)
   }
 
   function openEditServer(s: MCPServer) {
     setEditingServer(s)
+    setServerAccess(s.access_roles || []); setServerExport(s.export_roles || []); setServerError('')
     setServerName(s.name)
     setServerDesc(s.description || '')
     setServerTransport(s.transport || 'http')
     setServerEndpoint(s.endpoint || '')
     const h = s.config?.headers ? JSON.stringify(s.config.headers, null, 2) : ''
     setServerHeaders(h)
-    setServerExportCredential(s.config && Object.hasOwn(s.config, 'export_credential_id')
-      ? (s.config.export_credential_id || 'none') : 'auto')
     setShowServerModal(true)
   }
 
   async function handleSaveServer(e: FormEvent) {
     e.preventDefault()
+    setServerError('')
     setError('')
     setMsg('')
     let headersObj: Record<string, string> | undefined
@@ -139,16 +144,15 @@ export function McpServersPage() {
       try {
         headersObj = JSON.parse(serverHeaders)
       } catch {
-        setError('自定义请求头 JSON 格式无效')
+        setServerError('自定义请求头 JSON 格式无效')
         return
       }
     }
     const config: MCPServer['config'] = { ...editingServer?.config, headers: headersObj || {} }
-    if (serverExportCredential === 'auto') delete config.export_credential_id
-    else config.export_credential_id = serverExportCredential === 'none' ? '' : serverExportCredential
     try {
       if (editingServer) {
         await updateMCPServer(editingServer.id, {
+          access_roles: serverAccess, export_roles: serverExport,
           name: serverName,
           description: serverDesc,
           transport: serverTransport,
@@ -158,6 +162,7 @@ export function McpServersPage() {
         setMsg(`MCP 服务 [${serverName}] 更新成功`)
       } else {
         await createMCPServer({
+          access_roles: serverAccess, export_roles: serverExport,
           name: serverName,
           description: serverDesc,
           transport: serverTransport,
@@ -169,7 +174,7 @@ export function McpServersPage() {
       setShowServerModal(false)
       await loadData()
     } catch (err: any) {
-      setError(err.message || String(err))
+      setServerError(err.message || String(err))
     }
   }
 
@@ -353,8 +358,8 @@ export function McpServersPage() {
         ]}
       />
 
-      {error ? <div className="banner banner-err">{error}</div> : null}
-      {msg ? <div className="banner banner-ok">{msg}</div> : null}
+      {error ? <div className="banner banner-err" role="alert">{error}</div> : null}
+      {msg ? <div className="banner banner-ok" role="status">{msg}</div> : null}
 
       {/* Tabs */}
       <div className="tab-nav">
@@ -369,6 +374,7 @@ export function McpServersPage() {
         </button>
         <button
           type="button"
+          hidden={!can('workflow.read')}
           className={`tab-btn ${tab === 'credentials' ? 'active' : ''}`}
           onClick={() => setTab('credentials')}
         >
@@ -384,11 +390,9 @@ export function McpServersPage() {
             <div style={{ flex: '1 1 240px', minWidth: 0 }}>
               <h2>已注册的 MCP 服务</h2>
               <p>数字员工在执行任务时，可按需动态加载并调用这些服务暴露的工具接口</p>
-              {canAll('workflow.grant') && canAll('workflow.read') && (
-                <p>导出全部已注册服务及连接凭证；内置服务默认签发 90 天只读授权。请仅将文件交给获授权的使用者。</p>
-              )}
+              <p>仅能导出获准访问和导出的服务，使用本人的凭证。内置授权默认 90 天，可勾选长期凭证。</p>
             </div>
-            <McpExportActions disabled={loading || servers.length === 0} onMessage={setMsg} onError={setError} />
+            <McpExportActions disabled={loading || !servers.some(s => s.can_export)} onMessage={setMsg} onError={setError} />
           </div>
 
           <div className="table-wrapper">
@@ -399,6 +403,7 @@ export function McpServersPage() {
                   <th style={{ width: 140 }}>服务类型</th>
                   <th style={{ minWidth: 240 }}>通信协议与端点</th>
                   <th style={{ minWidth: 220 }}>能力描述说明</th>
+                  <th style={{ minWidth: 220 }}>角色授权</th>
                   <th style={{ width: 110, textAlign: 'center' }}>绑定员工</th>
                   <th style={{ width: 100 }}>服务状态</th>
                   <th style={{ width: 190, minWidth: 190, textAlign: 'right' }}>操作</th>
@@ -469,6 +474,7 @@ export function McpServersPage() {
                           {s.description || '暂无描述说明'}
                         </div>
                       </td>
+                      <td><div>访问：{mcpRoleSummary(s.access_roles, roles)}</div><div>导出：{mcpRoleSummary(s.export_roles, roles)}</div><small>{s.can_manage ? '可管理' : s.can_export ? '可访问、可导出' : '仅可访问'}</small></td>
                       <td style={{ textAlign: 'center' }}>
                         <span className="badge badge-neutral" style={{ fontWeight: 600 }}>
                           {s.bound_employee_count ?? 0} 人
@@ -480,17 +486,17 @@ export function McpServersPage() {
                       <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
                         <div style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'flex-end', gap: 6, whiteSpace: 'nowrap' }}>
                           {isBuiltin ? (
-                            <Link
+                            <><Link
                               to={s.id === 'mcp-collector' ? '/mcp-servers/personal-work-collector' : '/mcp-servers/workflow-mcp'}
                               className="btn-primary btn-sm"
                               style={{ display: 'inline-flex', alignItems: 'center', gap: 5, textDecoration: 'none', whiteSpace: 'nowrap', flexShrink: 0 }}
                             >
                               <IconSettings size={14} />
                               <span style={{ whiteSpace: 'nowrap' }}>进入配置与详情</span>
-                            </Link>
-                          ) : canWriteServer || canDeleteServer ? (
+                            </Link>{s.can_manage && <button type="button" className="btn-ghost btn-sm" onClick={() => openEditServer(s)}>角色授权</button>}</>
+                          ) : s.can_manage ? (
                             <>
-                              {canWriteServer ? (
+                              {s.can_manage ? (
                               <button
                                 type="button"
                                 className="btn-ghost btn-sm"
@@ -500,7 +506,7 @@ export function McpServersPage() {
                                 编辑
                               </button>
                               ) : null}
-                              {canDeleteServer ? (
+                              {s.can_manage ? (
                               <button
                                 type="button"
                                 className="btn-ghost btn-sm"
@@ -520,7 +526,7 @@ export function McpServersPage() {
                 })}
                 {servers.length === 0 ? (
                   <tr>
-                    <td colSpan={7} style={{ textAlign: 'center', padding: '2.5rem', color: 'var(--text-muted)' }}>
+                    <td colSpan={8} style={{ textAlign: 'center', padding: '2.5rem', color: 'var(--text-muted)' }}>
                       暂无已注册的 MCP 服务，点击右上角「添加 MCP 服务」注册
                     </td>
                   </tr>
@@ -676,6 +682,8 @@ export function McpServersPage() {
             </div>
             <form onSubmit={handleSaveServer}>
               <div className="modal-body">
+                <p>新建默认仅本人。创建者和管理员始终可管理、访问和导出；其他用户按角色授权。新建服务资格由「角色与权限」中的 mcp.create 单独控制。</p>
+                <fieldset disabled={editingServer?.server_type === 'builtin'} style={{ border: 0, padding: 0, margin: 0 }}>
                 <div className="modal-form-group">
                   <label>
                     <span>服务标识名 (Name) <span className="req-star">*</span></span>
@@ -748,25 +756,12 @@ export function McpServersPage() {
                   />
                   <div className="form-hint">JSON 键值对格式，在与外部 MCP 服务握手连接时由网关自动携带</div>
                 </div>
-                <div className="modal-form-group">
-                  <label htmlFor="mcp-export-credential">导出使用的身份凭证</label>
-                  <select id="mcp-export-credential" value={serverExportCredential}
-                    onChange={event => setServerExportCredential(event.target.value)}>
-                    <option value="auto">自动使用本人已绑定的唯一凭证</option>
-                    <option value="none">仅使用服务配置中的请求头 / 环境变量</option>
-                    {credentials.filter(credential => credential.owner_type === 'USER'
-                      ? credential.owner_id === getUser()?.id
-                      : credential.created_by === getUser()?.id).map(credential => (
-                      <option key={credential.id} value={credential.id}>{credential.credential_name}</option>
-                    ))}
-                    {!['auto', 'none'].includes(serverExportCredential) && !credentials.some(credential =>
-                      credential.id === serverExportCredential && (credential.owner_type === 'USER'
-                        ? credential.owner_id === getUser()?.id : credential.created_by === getUser()?.id)) && (
-                      <option value={serverExportCredential}>当前凭证不可用，请重新选择</option>
-                    )}
-                  </select>
-                  <div className="form-hint">仅用于外部导出，凭证会写入下载文件。多个绑定身份时请明确选择；第三方服务的访问权限由该凭证决定。</div>
-                </div>
+
+                </fieldset>
+                <McpRoleSelector title="可访问角色" roles={roles} value={serverAccess} onChange={setServerAccess} />
+                <McpRoleSelector title="可导出角色" roles={roles} value={serverExport} onChange={setServerExport} />
+                <p className="form-hint">导出需同时具备访问权限。收回内置 MCP 的访问或导出授权后，已导出的凭证也无法继续调用。第三方 Key 需在对应服务中吊销。</p>
+                {serverError && <div className="error" role="alert">{serverError}</div>}
               </div>
 
               <div className="modal-footer">

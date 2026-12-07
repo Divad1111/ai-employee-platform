@@ -52,6 +52,7 @@ type Server struct {
 	// Called on every request, so binding removal and owner changes take effect.
 	ResolveEmployee func(context.Context, string, string) (string, []string, []string, error)
 	Enabled         func(context.Context, string) bool
+	CanUse          func(context.Context, string, string, bool) bool
 }
 
 // Provider shares protocol and authorization across built-in MCP services.
@@ -172,6 +173,9 @@ func (s *Server) authenticate(r *http.Request) (*Caller, error) {
 				}
 				c.UserID, c.AllowedTools, c.DeniedTools = owner, allowed, denied
 			}
+			if s.CanUse != nil && !s.CanUse(r.Context(), c.UserID, s.name(), false) {
+				return nil, auth.ErrForbidden
+			}
 			if s.Provider != nil {
 				if c.UserID == "" {
 					return nil, auth.ErrForbidden
@@ -198,11 +202,14 @@ func (s *Server) authenticate(r *http.Request) (*Caller, error) {
 			if err != nil || u == nil || u.Status != auth.StatusActive {
 				return nil, auth.ErrUnauthorized
 			}
+			if s.CanUse != nil && !s.CanUse(r.Context(), u.ID, s.name(), t.SubjectType == mcpauth.SubjectExternalUser) {
+				return nil, auth.ErrForbidden
+			}
 			session := &auth.Session{UserID: u.ID, Username: u.Username, Roles: u.Roles}
 			if t.SubjectType == mcpauth.SubjectExternalUser {
 				// Self-service delegation is separate from platform RBAC.
 				// Legacy external ADMIN tokens are rejected; reissue READ/WRITE.
-				if t.CreatedBy != t.SubjectID || t.ExpiresAt == nil ||
+				if t.CreatedBy != t.SubjectID || (t.ExpiresAt == nil && !t.NeverExpires) ||
 					(t.Scope != mcpauth.ScopeRead && t.Scope != mcpauth.ScopeWrite) {
 					return nil, auth.ErrForbidden
 				}
@@ -240,6 +247,9 @@ func (s *Server) authenticate(r *http.Request) (*Caller, error) {
 		return nil, auth.ErrForbidden
 	}
 	if s.Auth.Authorize(r.Context(), sess, "workflow.read") != nil {
+		return nil, auth.ErrForbidden
+	}
+	if s.CanUse != nil && !s.CanUse(r.Context(), sess.UserID, s.name(), false) {
 		return nil, auth.ErrForbidden
 	}
 	canWrite := s.Auth.AuthorizeAll(r.Context(), sess, "workflow.write") == nil

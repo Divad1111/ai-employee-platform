@@ -575,6 +575,13 @@ func main() {
 	wfSvc := workflowmcp.NewService(wfStore)
 	mcpAuthSvc := mcpauth.NewService(mcpTokStore)
 	mcpSvc := mcp.NewService(mcpStore, secretMgr)
+	mcpSvc.ResolvePrincipal = func(ctx context.Context, userID string) (mcp.Principal, error) {
+		u, err := authSvc.Users().FindByID(ctx, userID)
+		if err != nil || u == nil || u.Status != auth.StatusActive {
+			return mcp.Principal{}, auth.ErrForbidden
+		}
+		return mcp.Principal{UserID: u.ID, Roles: u.Roles}, nil
+	}
 	var collectorStore collector.Store = collector.NewMemoryStore()
 	if pgSQL != nil {
 		collectorStore = collector.NewPostgresStore(pgSQL)
@@ -767,8 +774,12 @@ func main() {
 		srv, err := mcpSvc.GetServer(ctx, b.ID)
 		return err == nil && srv.Status == mcp.StatusActive
 	}
-	mcpSrv.ResolveEmployee, mcpSrv.Enabled = resolveEmployee, enabledBuiltin
-	collectorMCP := &mcpserver.Server{MCPAuth: mcpAuthSvc, Auth: authSvc, Provider: &collector.Provider{Service: collectorSvc}, ResolveEmployee: resolveEmployee, Enabled: enabledBuiltin}
+	canUseMCP := func(ctx context.Context, userID, service string, export bool) bool {
+		b, ok := mcpauth.FindBuiltin(service)
+		return ok && mcpSvc.UserCanAccess(ctx, userID, b.ID, export)
+	}
+	mcpSrv.ResolveEmployee, mcpSrv.Enabled, mcpSrv.CanUse = resolveEmployee, enabledBuiltin, canUseMCP
+	collectorMCP := &mcpserver.Server{MCPAuth: mcpAuthSvc, Auth: authSvc, Provider: &collector.Provider{Service: collectorSvc}, ResolveEmployee: resolveEmployee, Enabled: enabledBuiltin, CanUse: canUseMCP}
 	mux := http.NewServeMux()
 	mux.Handle("/", httpHandler)
 	mux.Handle("/mcp", mcpSrv.Handler())

@@ -28,6 +28,8 @@ func (d Deps) collectorRoutes(mux *http.ServeMux) {
 	}
 	mux.HandleFunc("GET /api/collector/profile", authenticated(d.handleCollectorProfile))
 	mux.HandleFunc("PUT /api/collector/profile", authenticated(d.handleCollectorProfile))
+	mux.HandleFunc("POST /api/collector/notifications/test", authenticated(d.handleCollectorTestNotification))
+	mux.HandleFunc("PUT /api/collector/targets/{id}/app-read", authenticated(d.handleCollectorAppReadGrant))
 	mux.HandleFunc("POST /api/collector/oauth/start", authenticated(d.handleCollectorOAuthStart))
 	mux.HandleFunc("GET /api/collector/oauth/callback", d.handleCollectorOAuthCallback)
 	mux.HandleFunc("GET /api/collector/records/{kind}", authenticated(d.handleCollectorRecords))
@@ -112,6 +114,29 @@ func (d Deps) handleCollectorProfile(w http.ResponseWriter, r *http.Request, ses
 	}
 	writeJSON(w, 200, out)
 }
+
+func (d Deps) handleCollectorTestNotification(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	// This personal action cannot borrow another user's identity or destination.
+	if owner := r.URL.Query().Get("owner_id"); owner != "" && owner != sess.UserID {
+		writeErr(w, http.StatusForbidden, "只能测试本人的通知配置")
+		return
+	}
+	if r.ContentLength != 0 {
+		var in struct{}
+		if !decodeCollector(w, r, &in) {
+			return
+		}
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
+	defer cancel()
+	result, err := d.Collector.TestNotification(ctx, sess.UserID)
+	if err != nil {
+		collectorError(w, err)
+		return
+	}
+	d.auditUser(r, sess, "collector.notification.test", map[string]string{"channel": result.Channel})
+	writeJSON(w, http.StatusOK, result)
+}
 func (d Deps) collectorCallbackURL(r *http.Request) (string, error) {
 	// OAuth redirects must share the browser's cookie origin. A separately
 	// hosted public MCP endpoint is not necessarily the management site.
@@ -120,7 +145,16 @@ func (d Deps) collectorCallbackURL(r *http.Request) (string, error) {
 	}
 	copyDeps := d
 	copyDeps.Config = nil
-	return copyDeps.externalMCPURL(r)
+	endpoint, err := copyDeps.externalMCPURL(r)
+	if err != nil {
+		return "", err
+	}
+	u, err := url.Parse(endpoint)
+	if err != nil {
+		return "", err
+	}
+	u.Path, u.RawQuery, u.Fragment = "/api/collector/oauth/callback", "", ""
+	return u.String(), nil
 }
 func (d Deps) handleCollectorOAuthStart(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
 	endpoint, err := d.collectorCallbackURL(r)
@@ -136,6 +170,10 @@ func (d Deps) handleCollectorOAuthStart(w http.ResponseWriter, r *http.Request, 
 	u.Path = "/api/collector/oauth/callback"
 	u.RawQuery = ""
 	u.Fragment = ""
+	if origin := r.Header.Get("Origin"); origin != "" && strings.TrimRight(origin, "/") != u.Scheme+"://"+u.Host {
+		writeErr(w, 400, "请从 "+u.Scheme+"://"+u.Host+" 登录平台后连接飞书，以确保授权回调与当前浏览器会话一致")
+		return
+	}
 	nonce := make([]byte, 32)
 	if _, err = rand.Read(nonce); err != nil {
 		writeErr(w, 500, "生成授权会话失败")
@@ -365,4 +403,27 @@ func (d Deps) handleCollectorWebhook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(202)
+}
+
+func (d Deps) handleCollectorAppReadGrant(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	if !d.canManageExternalMCP(r, sess) || !d.scopeAll(r, sess, "workflow.write") {
+		writeErr(w, 403, "只有具备用户管理和工作流管理权限的管理员可授予 App 读取权限")
+		return
+	}
+	owner := d.collectorOwner(w, r, sess, true)
+	if owner == "" {
+		return
+	}
+	var in struct {
+		Enabled bool `json:"enabled"`
+	}
+	if !decodeCollector(w, r, &in) {
+		return
+	}
+	if err := d.Collector.SetAppReadGrant(r.Context(), owner, r.PathValue("id"), sess.UserID, in.Enabled); err != nil {
+		collectorError(w, err)
+		return
+	}
+	d.auditUser(r, sess, "collector.app_read.grant", map[string]string{"owner_id": owner, "target_id": r.PathValue("id")})
+	writeJSON(w, 200, map[string]bool{"enabled": in.Enabled})
 }

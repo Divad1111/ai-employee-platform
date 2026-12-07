@@ -20,6 +20,7 @@ import (
 )
 
 type Service struct {
+	appTokens    appTokenCache
 	Store        Store
 	Secrets      *secret.Manager
 	HTTP         *http.Client
@@ -135,12 +136,24 @@ func (s *Service) ProfileStatus(ctx context.Context, owner string) (map[string]a
 	out["has_refresh_token"] = c.RefreshToken != ""
 	out["has_webhook_secret"] = c.WebhookSecret != ""
 	out["identity"] = "user"
+	grants, _ := s.Store.List(ctx, owner, "app_read_grant")
+	allowed := 0
+	for _, g := range grants {
+		if s.appTargetReadable(ctx, owner, g.ID) {
+			allowed++
+		}
+	}
+	out["app_read_targets"] = allowed
 	out["authorized"] = c.AccessToken != "" && p.FeishuOpenID != ""
 	out["needs_reauthorization"] = c.AccessToken == "" || p.ExpiresAt == nil || time.Now().After(*p.ExpiresAt) && (c.RefreshToken == "" || p.RefreshExpiresAt != nil && time.Now().After(*p.RefreshExpiresAt))
 	out["capabilities"] = capabilityStatus(p, c)
 	if s.PlatformApp != nil {
 		id, _, e := s.PlatformApp()
 		out["platform_app_available"] = e == nil && id != ""
+		out["platform_app_id"] = id
+		if p.OAuthAppID != "" && p.OAuthAppID != id || p.FeishuAppID != "" {
+			out["needs_reauthorization"] = true
+		}
 	}
 	return out, nil
 }
@@ -163,6 +176,10 @@ func (s *Service) UpdateProfile(ctx context.Context, owner string, in ProfileInp
 		return err
 	}
 	p := in.Profile
+	p.OAuthAppID = old.OAuthAppID
+	if s.PlatformApp != nil && (p.FeishuAppID != "" || in.Credentials.AppSecret != "") {
+		return errors.New("个人授权统一使用飞书应用协同中的应用，无需填写个人 App ID 或 App Secret")
+	}
 	p.UserID, p.SecretRef = owner, old.SecretRef
 	p.FeishuOpenID, p.FeishuName, p.ExpiresAt, p.RefreshExpiresAt = old.FeishuOpenID, old.FeishuName, old.ExpiresAt, old.RefreshExpiresAt
 	p.GrantedScopes, p.GrantID = old.GrantedScopes, old.GrantID
@@ -364,7 +381,20 @@ func (s *Service) List(ctx context.Context, owner, kind string) ([]Record, error
 	default:
 		return nil, errors.New("无效记录类型")
 	}
-	return s.Store.List(ctx, owner, kind)
+	rows, err := s.Store.List(ctx, owner, kind)
+	if err != nil {
+		return nil, err
+	}
+	if kind == "target" {
+		for i := range rows {
+			var t Target
+			if json.Unmarshal(rows[i].Body, &t) == nil {
+				t.AppReadAllowed = s.appTargetReadable(ctx, owner, t.ID)
+				rows[i] = record(owner, kind, t.ID, t)
+			}
+		}
+	}
+	return s.visibleRecords(ctx, owner, kind, rows), nil
 }
 func (s *Service) Delete(ctx context.Context, owner, kind, id string) error {
 	if kind != "target" && kind != "rule" {
@@ -398,7 +428,11 @@ func (s *Service) Items(ctx context.Context, owner string) ([]Item, error) {
 	}
 	out := []Item{}
 	for _, snap := range snaps {
-		out = append(out, snap.Items...)
+		for _, item := range snap.Items {
+			if item.ReadIdentity != "app" || s.appTargetReadable(ctx, owner, item.TargetID) {
+				out = append(out, item)
+			}
+		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].DueDate < out[j].DueDate })
 	return out, nil

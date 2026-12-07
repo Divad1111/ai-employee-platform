@@ -27,13 +27,31 @@ func (s *Service) readSheetTool(ctx context.Context, owner, identity string, a m
 		if text(a, "url") == "" {
 			return nil, errors.New("请提供表格 url 或已配置目标 name")
 		}
-		target = &Target{ID: "read", OwnerID: owner, Source: "sheet", URL: text(a, "url"), Config: map[string]any{"discover_sheets": true, "range": "A1:AZ500", "header_row": 1}}
+		target = &Target{ID: "read", OwnerID: owner, Source: "sheet", URL: text(a, "url"), Config: map[string]any{"discover_sheets": true, "only_mine": false, "range": "A1:AZ500", "header_row": 1}}
+		ctx, err = s.configuredReadContext(ctx, owner, target.URL)
+		if err != nil {
+			return nil, err
+		}
 	}
-	target.Config["identity"] = identity
-	target.Config["only_mine"] = boolean(a, "only_mine", false)
+	if identity != "" {
+		target.Config["identity"] = identity
+	}
+	var readErr error
+	ctx, _, readErr = s.targetReadContext(ctx, *target)
+	if readErr != nil {
+		return nil, readErr
+	}
+	if readKind(ctx) != "app" {
+		target.Config["only_mine"] = boolean(a, "only_mine", false)
+	}
 	if !boolean(a, "refresh", true) && target.ID != "read" && boolean(a, "only_mine", false) {
 		snapshot, e := load[Snapshot](ctx, s.Store, owner, "snapshot", target.ID)
 		if e == nil {
+			for _, item := range snapshot.Items {
+				if item.ReadIdentity == "app" && !s.appTargetReadable(ctx, owner, item.TargetID) {
+					return nil, errors.New("App 读取授权已撤销")
+				}
+			}
 			profile, e := s.Profile(ctx, owner)
 			if e != nil {
 				return nil, e
@@ -105,13 +123,29 @@ func (s *Service) searchWikiTool(ctx context.Context, owner, identity string, a 
 			return nil, err
 		}
 		for _, target := range targets {
-			if target.Source == "wiki" && boolean(target.Config, "search_only", false) && !contains(roots, target.URL) {
+			if target.Source == "wiki" && target.MigrationNote == "" && boolean(target.Config, "search_only", false) && !contains(roots, target.URL) {
 				roots = append(roots, target.URL)
 			}
 		}
 	}
 	for _, root := range roots {
-		nodes, err := s.wikiTree(ctx, owner, identity, root, true, 5, min(1000, max(1, integer(a, "max_nodes", 80))))
+		rootCtx, err := s.configuredReadContext(ctx, owner, root)
+		if err != nil {
+			return nil, err
+		}
+		depth, count := 5, min(1000, max(1, integer(a, "max_nodes", 80)))
+		if access, ok := rootCtx.Value(readContextKey{}).(*readIdentity); ok && access.Kind == "app" {
+			approved, e := load[Target](ctx, s.Store, owner, "target", access.TargetID)
+			if e != nil {
+				return nil, e
+			}
+			depth = min(depth, integer(approved.Config, "max_depth", 3))
+			if !boolean(approved.Config, "recursive", false) {
+				depth = 0
+			}
+			count = min(count, integer(approved.Config, "max_nodes", 200))
+		}
+		nodes, err := s.wikiTree(rootCtx, owner, identity, root, depth > 0, depth, count)
 		if err != nil {
 			return nil, err
 		}
@@ -120,7 +154,7 @@ func (s *Service) searchWikiTool(ctx context.Context, owner, identity string, a 
 			item := Item{ExternalID: token, Title: text(node, "title"), Source: "wiki", URL: "https://feishu.cn/wiki/" + text(node, "node_token")}
 			if kind == "docx" || kind == "doc" {
 				if boolean(a, "read_content", true) {
-					content, e := s.readDocument(ctx, owner, identity, kind, token)
+					content, e := s.readDocument(rootCtx, owner, identity, kind, token)
 					if e != nil {
 						return nil, e
 					}
@@ -132,7 +166,7 @@ func (s *Service) searchWikiTool(ctx context.Context, owner, identity string, a 
 					return nil, e
 				}
 				t := Target{ID: "search", OwnerID: owner, Source: "sheet", URL: "https://feishu.cn/sheets/" + token, Config: map[string]any{"identity": identity, "discover_sheets": true, "only_mine": false}}
-				rows, e := s.fetchSheetRows(ctx, t, profile, true)
+				rows, e := s.fetchSheetRows(rootCtx, t, profile, true)
 				if e != nil {
 					return nil, e
 				}

@@ -14,17 +14,14 @@ import (
 
 // Self-service credentials need an authenticated account and the same MFA
 // gate as management routes, but do not require a global workflow grant.
-func (d Deps) requireExternalMCPSession(next authed) http.HandlerFunc {
+func (d Deps) requireMCPSession(next authed) http.HandlerFunc {
 	return d.requireAuth(func(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
 		w.Header().Set("Cache-Control", "no-store")
 		if sess.MFARequired && (!sess.MFAAuthenticated || d.Approvals == nil || !d.Approvals.TOTPEnabled(r.Context(), sess.UserID)) {
 			writeJSON(w, http.StatusForbidden, map[string]any{"error": "请先完成双因子验证", "needs_mfa_enrollment": true})
 			return
 		}
-		if d.MCPAuth == nil {
-			writeErr(w, http.StatusServiceUnavailable, "MCP 授权服务未就绪")
-			return
-		}
+
 		next(w, r, sess)
 	})
 }
@@ -109,10 +106,11 @@ func (d Deps) allowExternalMCPScope(w http.ResponseWriter, r *http.Request, sess
 
 func (d Deps) handleCreateExternalMCPToken(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
 	var in struct {
-		Format   string `json:"format"`
-		Scope    string `json:"scope"`
-		Label    string `json:"label"`
-		Services []struct {
+		NeverExpires bool   `json:"never_expires"`
+		Format       string `json:"format"`
+		Scope        string `json:"scope"`
+		Label        string `json:"label"`
+		Services     []struct {
 			Service string `json:"service"`
 			Scope   string `json:"scope"`
 		} `json:"services"`
@@ -175,14 +173,14 @@ func (d Deps) handleCreateExternalMCPToken(w http.ResponseWriter, r *http.Reques
 		}
 		if d.MCP != nil {
 			srv, e := d.MCP.GetServer(r.Context(), builtin.ID)
-			if e != nil || srv.Status != mcp.StatusActive {
+			if e != nil || srv.Status != mcp.StatusActive || !srv.CanExport(mcpPrincipal(sess)) {
 				revoke()
 				writeErr(w, 400, "内置服务未启用")
 				return
 			}
 		}
 		issued, e := d.MCPAuth.IssueFor(r.Context(), builtin.Name, mcpauth.SubjectExternalUser, sess.UserID,
-			selected.Scope, in.Label, sess.UserID, 90*24*time.Hour)
+			selected.Scope, in.Label, sess.UserID, externalMCPLifetime(in.NeverExpires))
 		if e != nil {
 			revoke()
 			writeErr(w, 403, "服务权限不足或授权范围无效")
@@ -197,7 +195,7 @@ func (d Deps) handleCreateExternalMCPToken(w http.ResponseWriter, r *http.Reques
 		writeErr(w, http.StatusInternalServerError, "生成 MCP 配置失败")
 		return
 	}
-	d.auditUser(r, sess, "mcp.external.create", map[string]string{"token_id": tokens[0].ID, "scope": in.Scope})
+	d.auditUser(r, sess, "mcp.external.create", map[string]string{"token_id": tokens[0].ID, "scope": in.Scope, "never_expires": strconv.FormatBool(in.NeverExpires)})
 	writeJSON(w, http.StatusCreated, map[string]any{
 		"filename": filename, "content": content, "server_count": len(tokens), "token": tokens[0], "tokens": tokens,
 	})
@@ -215,4 +213,21 @@ func (d Deps) handleRevokeOwnExternalMCPToken(w http.ResponseWriter, r *http.Req
 	}
 	d.auditUser(r, sess, "mcp.external.revoke", map[string]string{"token_id": t.ID})
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func externalMCPLifetime(permanent bool) time.Duration {
+	if permanent {
+		return 0
+	}
+	return 90 * 24 * time.Hour
+}
+
+func (d Deps) requireExternalMCPSession(next authed) http.HandlerFunc {
+	return d.requireMCPSession(func(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+		if d.MCPAuth == nil {
+			writeErr(w, 503, "MCP 授权服务未就绪")
+			return
+		}
+		next(w, r, sess)
+	})
 }

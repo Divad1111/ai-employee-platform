@@ -21,16 +21,13 @@ func (d Deps) handleListMCPServers(w http.ResponseWriter, r *http.Request, sess 
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	if !d.scopeAll(r, sess, "workflow.read") {
-		safe := make([]*mcp.MCPServer, 0, len(items))
-		for _, item := range items {
-			clone := *item
-			clone.Config = nil
-			clone.Endpoint = ""
-			safe = append(safe, &clone)
+	visible := make([]*mcp.MCPServer, 0, len(items))
+	for _, srv := range items {
+		if srv.CanAccess(mcpPrincipal(sess)) {
+			visible = append(visible, mcpServerView(srv, mcpPrincipal(sess)))
 		}
-		items = safe
 	}
+	items = visible
 	writeJSON(w, http.StatusOK, map[string]any{"items": items})
 }
 
@@ -44,12 +41,11 @@ func (d Deps) handleGetMCPServer(w http.ResponseWriter, r *http.Request, sess *a
 		writeErr(w, http.StatusNotFound, err.Error())
 		return
 	}
-	if !d.scopeAll(r, sess, "workflow.read") {
-		clone := *srv
-		clone.Config = nil
-		clone.Endpoint = ""
-		srv = &clone
+	if !srv.CanAccess(mcpPrincipal(sess)) {
+		writeErr(w, 404, "MCP 服务不存在")
+		return
 	}
+	srv = mcpServerView(srv, mcpPrincipal(sess))
 	writeJSON(w, http.StatusOK, map[string]any{"server": srv})
 }
 
@@ -61,6 +57,11 @@ func (d Deps) handleCreateMCPServer(w http.ResponseWriter, r *http.Request, sess
 	var in mcp.CreateServerInput
 	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 		writeErr(w, http.StatusBadRequest, "无效 JSON 数据")
+		return
+	}
+	in.CreatedBy = sess.UserID
+	if err := d.validateMCPRoles(r, in); err != nil {
+		writeErr(w, 400, err.Error())
 		return
 	}
 	srv, err := d.MCP.CreateServer(r.Context(), in)
@@ -82,9 +83,16 @@ func (d Deps) handleUpdateMCPServer(w http.ResponseWriter, r *http.Request, sess
 		return
 	}
 	id := r.PathValue("id")
+	if !d.requireMCPManager(w, r, sess, id) {
+		return
+	}
 	var in mcp.CreateServerInput
 	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 		writeErr(w, http.StatusBadRequest, "无效 JSON 数据")
+		return
+	}
+	if err := d.validateMCPRoles(r, in); err != nil {
+		writeErr(w, 400, err.Error())
 		return
 	}
 	srv, err := d.MCP.UpdateServer(r.Context(), id, in)
@@ -106,6 +114,9 @@ func (d Deps) handleDeleteMCPServer(w http.ResponseWriter, r *http.Request, sess
 		return
 	}
 	id := r.PathValue("id")
+	if !d.requireMCPManager(w, r, sess, id) {
+		return
+	}
 	if err := d.MCP.DeleteServer(r.Context(), id); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
@@ -296,6 +307,10 @@ func (d Deps) handleCreateEmployeeMCPBinding(w http.ResponseWriter, r *http.Requ
 		writeErr(w, http.StatusForbidden, "凭证不属于该员工的归属用户")
 		return
 	}
+	if !d.employeeCanAccessMCP(r, e.OwnerUserID, in.MCPServerID) {
+		writeErr(w, 403, "员工归属用户无权访问此 MCP 服务")
+		return
+	}
 	b, err := d.MCP.BindEmployee(r.Context(), empID, in)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
@@ -335,6 +350,10 @@ func (d Deps) handleUpdateEmployeeMCPBinding(w http.ResponseWriter, r *http.Requ
 	}
 	if err != nil || e == nil || d.MCP.CredentialForOwner(r.Context(), credentialID, e.OwnerUserID) != nil {
 		writeErr(w, http.StatusForbidden, "凭证不属于该员工的归属用户")
+		return
+	}
+	if !d.employeeCanAccessMCP(r, e.OwnerUserID, binding.MCPServerID) {
+		writeErr(w, 403, "员工归属用户无权访问此 MCP 服务")
 		return
 	}
 	b, err := d.MCP.UpdateBinding(r.Context(), bindingID, in)

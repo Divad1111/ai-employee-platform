@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/url"
 	"regexp"
 	"strings"
@@ -112,6 +113,9 @@ func (s *Service) fetchWiki(ctx context.Context, t Target) ([]Item, error) {
 	if err != nil {
 		return nil, err
 	}
+	if len(nodes) == 1 && !contains([]string{"doc", "docx"}, text(nodes[0], "obj_type")) && !(boolean(t.Config, "include_sheets", false) && contains([]string{"sheet", "sheets"}, text(nodes[0], "obj_type"))) {
+		return nil, fmt.Errorf("此目标实际类型为 %s，不能作为云文档监听，请选择对应来源", text(nodes[0], "obj_type"))
+	}
 	var include, exclude *regexp.Regexp
 	if str := text(t.Config, "include"); str != "" {
 		include, err = regexp.Compile(str)
@@ -135,10 +139,30 @@ func (s *Service) fetchWiki(ctx context.Context, t Target) ([]Item, error) {
 		if !contains(types, kind) || (include != nil && !include.MatchString(title)) || (exclude != nil && exclude.MatchString(title)) {
 			continue
 		}
-		if kind != "docx" && kind != "doc" {
+		var content string
+		if (kind == "sheet" || kind == "sheets") && boolean(t.Config, "include_sheets", false) {
+			profile, e := s.Profile(ctx, t.OwnerID)
+			if e != nil {
+				return nil, e
+			}
+			child := t
+			child.URL = "https://feishu.cn/sheets/" + token
+			child.Config = map[string]any{"identity": identity, "discover_sheets": true, "only_mine": false, "range": "A1:AZ500", "title_column_index": 1}
+			rows, e := s.fetchSheetRows(ctx, child, profile, true)
+			if e != nil {
+				return nil, e
+			}
+			stable := []map[string]any{}
+			for _, row := range rows {
+				stable = append(stable, map[string]any{"id": row.ID, "fields": row.Fields})
+			}
+			encoded, _ := json.Marshal(stable)
+			content = string(encoded)
+		} else if kind == "doc" || kind == "docx" {
+			content, err = s.readDocument(ctx, t.OwnerID, identity, kind, token)
+		} else {
 			continue
 		}
-		content, err := s.readDocument(ctx, t.OwnerID, identity, kind, token)
 		if err != nil {
 			return nil, err
 		}

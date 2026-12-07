@@ -128,6 +128,12 @@ func (s *Service) buildStartJobPayload(ctx context.Context, employeeID, prompt, 
 	}
 	// 多用户 MCP 绑定下发：查询当前员工启用的所有 MCP 绑定 (§7, §30)
 	hasWorkflowMCP := false
+	ownerID := ""
+	if s.Employees != nil {
+		if e, err := s.Employees.Get(ctx, employeeID); err == nil && e != nil {
+			ownerID = e.OwnerUserID
+		}
+	}
 	if s.MCP != nil {
 		if bnds, err := s.MCP.ListBindingsByEmployee(ctx, employeeID); err == nil && len(bnds) > 0 {
 			for _, b := range bnds {
@@ -135,7 +141,7 @@ func (s *Service) buildStartJobPayload(ctx context.Context, employeeID, prompt, 
 					continue
 				}
 				srv, err := s.MCP.GetServer(ctx, b.MCPServerID)
-				if err != nil || srv.Status != mcp.StatusActive {
+				if err != nil || srv.Status != mcp.StatusActive || !s.MCP.UserCanAccess(ctx, ownerID, srv.ID, false) {
 					continue
 				}
 				if builtin, ok := mcpauth.FindBuiltin(srv.ID); ok {
@@ -229,6 +235,10 @@ func (s *Service) buildStartJobPayload(ctx context.Context, employeeID, prompt, 
 		}
 	} else {
 		hasWorkflowMCP = true
+	}
+
+	if s.MCP != nil && !s.MCP.UserCanAccess(ctx, ownerID, "mcp-workflow", false) {
+		hasWorkflowMCP = false
 	}
 
 	// 若绑定了 workflow-mcp（或兜底）：下发系统内置 workflow-mcp，携带员工动态 Token

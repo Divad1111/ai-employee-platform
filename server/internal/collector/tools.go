@@ -219,7 +219,7 @@ func (s *Service) execute(ctx context.Context, c *mcpserver.Caller, name string,
 		if e != nil {
 			return nil, e
 		}
-		runs, e := list[Run](ctx, s.Store, owner, "run")
+		runs, e := visibleList[Run](ctx, s, owner, "run")
 		if e != nil {
 			return nil, e
 		}
@@ -255,7 +255,7 @@ func (s *Service) execute(ctx context.Context, c *mcpserver.Caller, name string,
 		}
 		return map[string]any{"items": filtered, "day": day, "visibility": "始终仅返回本人审计记录"}, nil
 	case "list_recent_events":
-		events, e := list[Event](ctx, s.Store, owner, "event")
+		events, e := visibleList[Event](ctx, s, owner, "event")
 		if e != nil {
 			return nil, e
 		}
@@ -325,7 +325,7 @@ func (s *Service) execute(ctx context.Context, c *mcpserver.Caller, name string,
 			out = append(out, item)
 		}
 		if name == "get_daily_brief" {
-			events, e := list[Event](ctx, s.Store, owner, "event")
+			events, e := visibleList[Event](ctx, s, owner, "event")
 			if e != nil {
 				return nil, e
 			}
@@ -356,8 +356,15 @@ func (s *Service) execute(ctx context.Context, c *mcpserver.Caller, name string,
 			}
 			if name == "list_feishu_wiki_docs" {
 				doc := map[string]any{"target_id": t.ID, "title": t.Name, "url": t.URL, "search_only": boolean(t.Config, "search_only", false)}
-				if boolean(a, "refresh", true) {
-					kind, token, node, err := s.resolveRef(ctx, owner, identity, t.URL)
+				if t.MigrationNote != "" {
+					doc["error"] = t.MigrationNote
+				}
+				if boolean(a, "refresh", true) && t.MigrationNote == "" {
+					targetCtx, _, err := s.targetReadContext(ctx, t)
+					if err != nil {
+						return nil, err
+					}
+					kind, token, node, err := s.resolveRef(targetCtx, owner, identity, t.URL)
 					if err != nil {
 						return nil, err
 					}
@@ -394,8 +401,16 @@ func (s *Service) execute(ctx context.Context, c *mcpserver.Caller, name string,
 				if target.Source != "sheet" {
 					continue
 				}
-				target.Config["only_mine"] = boolean(a, "only_mine", true)
-				target.Config["identity"] = identity
+				if identity != "" {
+					target.Config["identity"] = identity
+				}
+				targetCtx, _, err := s.targetReadContext(ctx, target)
+				if err != nil {
+					return nil, err
+				}
+				if readKind(targetCtx) != "app" {
+					target.Config["only_mine"] = boolean(a, "only_mine", true)
+				}
 				if id := text(a, "sheet_id"); id != "" {
 					configured := stringsOf(target.Config["sheet_ids"])
 					if len(configured) > 0 && !contains(configured, id) && !boolean(target.Config, "discover_sheets", false) {
@@ -404,7 +419,7 @@ func (s *Service) execute(ctx context.Context, c *mcpserver.Caller, name string,
 					target.Config["sheet_ids"] = []string{id}
 					target.Config["discover_sheets"] = false
 				}
-				current, e := s.fetchSheet(ctx, target, profile)
+				current, e := s.fetchSheet(targetCtx, target, profile)
 				if e != nil {
 					return nil, e
 				}
@@ -495,15 +510,23 @@ func (s *Service) execute(ctx context.Context, c *mcpserver.Caller, name string,
 				}
 			}
 		}
+		var readErr error
+		ctx, readErr = s.configuredReadContext(ctx, owner, raw)
+		if readErr != nil {
+			return nil, readErr
+		}
 		kind, token, _, e := s.resolveRef(ctx, owner, identity, raw)
 		if e != nil {
 			return nil, e
+		}
+		if kind == "sheet" || kind == "sheets" {
+			return s.readSheetTool(ctx, owner, identity, map[string]any{"url": raw, "only_mine": false})
 		}
 		content, e := s.readDocument(ctx, owner, identity, kind, token)
 		if e != nil {
 			return nil, e
 		}
-		out := map[string]any{"content": content, "url": raw, "identity": valueOr(identity, "user")}
+		out := map[string]any{"content": content, "url": raw, "identity": valueOr(readKind(ctx), valueOr(identity, "user"))}
 		if kind == "docx" && name == "read_feishu_wiki_doc" && boolean(a, "include_whiteboards", true) {
 			boards, e := s.readWhiteboards(ctx, owner, identity, token)
 			if e != nil {

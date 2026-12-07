@@ -88,6 +88,12 @@
 .collector-identity details,.col-editor details { margin:18px 0; font-size:13px; }
 .collector-identity summary,.col-editor summary { cursor:pointer; color:#658092; }
 .col-scope-grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:0 10px; margin-bottom:18px; }
+.col-scope-option { align-items:flex-start; min-width:0; }
+.col-scope-option input { margin-top:2px; }
+.col-scope-label { min-width:0; line-height:1.5; }
+.col-scope-label code { display:block; margin-top:4px; font-size:11px; color:#526b7e; overflow-wrap:anywhere; user-select:text; }
+.collector-identity .col-field small a { text-decoration:underline; }
+.collector-identity .col-muted code { overflow-wrap:anywhere; }
 .collector-page a { color:#197b8c; text-decoration:none; }
 .collector-page a:hover { text-decoration:underline; }
 @media(max-width:1000px) { .col-stats { grid-template-columns:repeat(2,1fr); } .col-overview-grid { grid-template-columns:1fr; } .col-page-header { align-items:flex-start; flex-direction:column; } .col-editor-content { grid-template-columns:minmax(0,1fr) 260px; } }

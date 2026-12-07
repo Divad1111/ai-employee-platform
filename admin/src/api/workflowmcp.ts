@@ -46,6 +46,7 @@ export type MCPToken = {
   label: string
   created_at: string
   revoked_at?: string
+  never_expires?: boolean
   expires_at?: string
   last_used_at?: string
 }

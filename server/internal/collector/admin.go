@@ -20,12 +20,17 @@ func (s *Service) Discover(ctx context.Context, t Target) (any, error) {
 	if err := s.active(ctx, t.OwnerID); err != nil {
 		return nil, err
 	}
+	var readErr error
+	ctx, _, readErr = s.targetReadContext(ctx, t)
+	if readErr != nil {
+		return nil, readErr
+	}
 	identity := text(t.Config, "identity")
 	kind, token, node, err := s.resolveRef(ctx, t.OwnerID, identity, t.URL)
 	if err != nil {
 		return nil, err
 	}
-	out := map[string]any{"type": kind, "token": token, "node": node, "identity": valueOr(identity, "user")}
+	out := map[string]any{"type": kind, "token": token, "node": node, "identity": valueOr(readKind(ctx), valueOr(identity, "user"))}
 	switch kind {
 	case "sheet", "sheets":
 		tabs, err := s.sheetTabs(ctx, t.OwnerID, identity, token)
@@ -42,6 +47,11 @@ func (s *Service) Discover(ctx context.Context, t Target) (any, error) {
 				return nil, err
 			}
 			out["sample_rows"] = object(data["valueRange"])["values"]
+			if readKind(ctx) == "app" {
+				rows := array(object(data["valueRange"])["values"])
+				end := min(len(rows), max(1, integer(t.Config, "header_row", 1)))
+				out["sample_rows"] = rows[:end]
+			}
 		}
 	case "base", "bitable":
 		data, err := s.Feishu(ctx, t.OwnerID, identity, "GET", "/open-apis/bitable/v1/apps/"+token+"/tables", nil, nil)
@@ -75,7 +85,7 @@ func (s *Service) PreviewRule(ctx context.Context, owner string, r Rule) ([]Even
 	if err != nil {
 		return nil, err
 	}
-	events, err := list[Event](ctx, s.Store, owner, "event")
+	events, err := visibleList[Event](ctx, s, owner, "event")
 	if err != nil {
 		return nil, err
 	}

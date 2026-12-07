@@ -1,0 +1,67 @@
+package mcp
+
+import "context"
+
+// Principal is resolved from the current user record, never from client input.
+type Principal struct {
+	UserID string
+	Roles  []string
+}
+
+func (p Principal) IsAdmin() bool {
+	for _, r := range p.Roles {
+		if r == "ADMIN" || r == "SUPER_ADMIN" {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *MCPServer) CanManage(p Principal) bool {
+	return p.UserID != "" && (p.IsAdmin() || s.CreatedBy != "" && s.CreatedBy == p.UserID)
+}
+
+func roleAllowed(allowed, roles []string) bool {
+	for _, a := range allowed {
+		if a == "*" {
+			return true
+		}
+		for _, r := range roles {
+			if a == r {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (s *MCPServer) CanAccess(p Principal) bool {
+	return p.UserID != "" && (s.CanManage(p) || roleAllowed(s.AccessRoles, p.Roles))
+}
+
+func (s *MCPServer) CanExport(p Principal) bool {
+	return s.CanAccess(p) && (s.CanManage(p) || roleAllowed(s.ExportRoles, p.Roles))
+}
+
+func (s *Service) Principal(ctx context.Context, userID string) (Principal, error) {
+	if s.ResolvePrincipal != nil {
+		return s.ResolvePrincipal(ctx, userID)
+	}
+	// Without a role resolver only explicit ownership and public grants apply.
+	return Principal{UserID: userID}, nil
+}
+
+func (s *Service) UserCanAccess(ctx context.Context, userID, serverID string, export bool) bool {
+	p, err := s.Principal(ctx, userID)
+	if err != nil {
+		return false
+	}
+	srv, err := s.GetServer(ctx, serverID)
+	if err != nil || srv.Status != StatusActive {
+		return false
+	}
+	if export {
+		return srv.CanExport(p)
+	}
+	return srv.CanAccess(p)
+}

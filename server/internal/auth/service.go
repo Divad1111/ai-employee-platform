@@ -526,7 +526,7 @@ func defaultRoleGrants() map[string][]PermissionGrant {
 		"secret.read", "secret.write",
 		"system.read", "system.write",
 		"enrollment.write",
-		"workflow.read", "workflow.write", "workflow.delete", "workflow.grant",
+		"mcp.create", "workflow.read", "workflow.write", "workflow.delete", "workflow.grant",
 		"automation.read", "automation.write",
 		"user.read", "user.create", "user.update", "user.disable", "user.delete",
 		"role.read", "role.create", "role.update", "role.delete",
@@ -545,7 +545,7 @@ func defaultRoleGrants() map[string][]PermissionGrant {
 		"USER": own("employee.read", "employee.write", "employee.delete", "workstation.read", "workstation.write",
 			"workspace.read", "workspace.write", "session.read", "session.write", "job.read", "job.write", "job.cancel",
 			"message.read", "message.write", "approval.read", "secret.read", "secret.write", "enrollment.write",
-			"workflow.read", "workflow.write", "workflow.delete", "workflow.grant", "automation.read", "automation.write", "user.read", "user.update", "quota.read"),
+			"mcp.create", "workflow.read", "workflow.write", "workflow.delete", "workflow.grant", "automation.read", "automation.write", "user.read", "user.update", "quota.read"),
 		"VIEWER": own(
 			"employee.read", "workstation.read", "workspace.read",
 			"session.read", "job.read", "message.read",

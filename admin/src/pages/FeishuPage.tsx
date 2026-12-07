@@ -17,6 +17,7 @@ const TARGET_TYPE_OPTIONS = [
 ]
 
 type FeishuConfig = {
+	oauth_redirect_uri?: string
   app_id: string
   app_secret_ref: string
   verification_token: string
@@ -375,7 +376,9 @@ export function FeishuPage() {
             </div>
             <p style={{ margin: 0, color: 'var(--text-secondary)', lineHeight: 1.5 }}>
               • 左侧「添加应用能力」：启用<strong>「机器人」</strong>能力；<br />
-              • 左侧「权限管理」：开通 <code>获取与发送消息 (im:message)</code> 与 <code>以应用身份发消息 (im:message:send_as_bot)</code>。
+              • 左侧「权限管理」：开通 <code>获取与发送消息 (im:message)</code> 与 <code>以应用身份发消息 (im:message:send_as_bot)</code>。<br />
+              • 个人工作账号共用本应用：在「安全设置 → 重定向 URL」登记 <code>{cfg?.oauth_redirect_uri || '加载中…'}</code>。此项与 WebSocket 事件连接分别配置，缺少会导致 20029。<br />
+              • 按需开通用户身份权限：文档编辑、电子表格读写、多维表格读写、日历读写、任务读写及 offline_access，再发布版本。每位用户在个人设置中选择并同意所需范围。
             </p>
           </div>
 

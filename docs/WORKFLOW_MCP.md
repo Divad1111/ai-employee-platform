@@ -66,12 +66,15 @@ Cursor 通过 ACP `session/new.mcpServers` 接收配置，请求头和环境变�
 
 ## 导出给外部 MCP 客户端
 
-在「MCP 服务与能力扩展管理 → 已注册的 MCP 服务」右侧点击「导出 MCP」，默认下载包含全部已注册服务的 `mcp.json`（顶层为 `mcpServers`），可合并到 Cursor 的 `.cursor/mcp.json`。切换为「Codex / TOML」后下载 `mcp.codex.toml`，将内容合并到 `~/.codex/config.toml`；不要覆盖已有的其它设置。
+所有登录用户均可在「MCP 服务 → 导出 MCP」或「个人设置 → 外部 MCP 授权」下载本人的配置。弹窗选择服务；第三方 HTTP / SSE 服务选择本人凭证、录入自己的访问 Key（可配置请求头名称及前缀），或明确选择不附加凭证。内置服务按当前用户分别签发有效期 90 天的 Token。
 
-- 导出入口：`POST /api/mcp-servers/export`，JSON 请求 `{"format":"json","scope":"READ"}`；`format` 还支持 `codex`，`scope` 还支持 `WRITE`。导出全部服务需要 `workflow.read` 和 `workflow.grant` 的 ALL 范围；WRITE 还需管理员显式授予外部 MCP 写权限。沿用管理会话的 MFA 校验。
-- 内置 `workflow-mcp` 每次导出独立签发 `EXTERNAL_USER` Token，绑定导出人，有效期 90 天，默认只读共享的工作流、技能和知识。可选择读写，不包含删除；每次调用检查用户状态及当前外部授权策略。该 Token 只适用于 MCP，不能当作管理后台登录会话。
-- 「外部授权」可查看本人签发的 Token 元数据并吊销；列表不返回明文。对应 API 为 `GET /api/me/mcp-tokens` 和 `DELETE /api/me/mcp-tokens/{id}`。每份授权互不影响。旧列表路径 `/api/mcp-servers/export-tokens` 仍可用。
-- 自定义服务导出注册的 URL、headers，或 STDIO command/args/env。可在服务编辑中选择「导出使用的身份凭证」；默认使用绑定中的本人唯一凭证。有多个本人凭证、只有他人凭证或凭证已失效时，整个导出失败并提示修正，不静默遗漏服务。显式选择「仅使用服务配置」可不附加保管库凭证。即使拥有全局管理权限，也不能导出他人拥有的保管库凭证。
+- 个人入口：`GET /api/me/mcp-export-options` 仅返回服务目录及本人凭证摘要；`POST /api/me/mcp-credentials` 强制将新凭证归属当前用户；`POST /api/me/mcp-export` 接收 `format`、`scope`、`collector_scope` 和 `servers: [{server_id, credential_id}]`。
+- 不再要求用户拥有全局工作流管理权限，不从员工绑定或管理员的全局导出选择中推断身份；共享请求头、环境变量和其他人的凭证不会进入个人导出。空 credential_id 明确表示不附加凭证。无需认证的服务可直接使用；需要认证的服务须在客户端另行填写。
+- 内置 WRITE 权限仍由管理员分别授予；第三方的权限由用户 Key 决定。沿用管理会话的 MFA 和浏览器来源校验。校验失败不签发新 Token。
+- 本地 STDIO 服务和地址含查询参数的服务不能通过个人目录直接导出，以免带出命令参数或 URL 中的共享密钥；管理员需另行提供无共享密钥的客户端配置。Codex 不支持 SSE，可改选 JSON。
+- 原 `POST /api/mcp-servers/export` 管理员全服务导出接口保留兼容，仍要求全局权限并校验凭证归属；页面使用上述个人导出接口。
+- 「外部授权」可查看和吊销自己的 Token；列表不返回明文。JSON 可导入 Cursor，TOML 请合并至 `~/.codex/config.toml`，不要覆盖其它设置。
+
 - 第三方凭证权限、有效期和吊销由原服务控制，不受内置 MCP 的只读/90 天/吊销设置约束。下载文件包含连接凭证，仅交给获授权的使用者。导出响应禁止缓存，审计只记录导出人、格式、范围、数量和 Token ID。
 - 地址优先使用 `AIE_MCP_PUBLIC_URL`，其次 `AIE_PUBLIC_SERVER_URL + /mcp`，否则使用当前浏览器访问地址。Admin Nginx 和开发代理已转发 `/mcp`。原来注册的第三方 URL 不会自动改写：本机地址、内网地址及 STDIO 命令仍需确保在目标电脑可用。
 - 全部注册服务均会导出，已停用服务带 JSON `disabled: true` / TOML `enabled = false`，并提示检查客户端启用状态。Codex 格式遇到 SSE 服务会明确报错，不静默漏项；可切回 JSON 或将服务迁移到 HTTP。
@@ -86,7 +89,7 @@ Cursor 通过 ACP `session/new.mcpServers` 接收配置，请求头和环境变�
 - `POST /api/me/mcp-tokens`：请求 `{"label":"我的 Cursor","format":"json","scope":"READ"}`，创建独立的 90 天凭证并返回配置。`scope` 默认为 READ，WRITE 必须已有管理员授权。不能指定其他用户作为凭证主体。
 - `GET /api/me/mcp-tokens` / `DELETE /api/me/mcp-tokens/{id}`：仅列出、吊销自己的外部凭证。明文只在创建响应中返回，数据库存储令牌哈希。
 - 管理员在「用户管理 → 指定用户 → 外部 MCP 授权」授予或收回写权限。API 为 `GET/PUT /api/users/{id}/mcp-policy`，PUT 请求 `{"can_write":true}`。仅 ADMIN / SUPER_ADMIN 且具有全局 `user.update` 权限可修改；普通管理员不能修改超级管理员的策略。
-- 权限存储在迁移 `000037_mcp_external_user_policies.sql` 创建的表中。没有记录即只读，管理员账号也没有隐式外部写权限。外部授权与后台角色独立，改变后台角色不会代替收回外部授权。
+- 权限存储在迁移 `000037_mcp_external_user_policies.sql` 创建的表中。没有记录即只读，管理员账号也没有隐式外部写权限。外部写权限独立授予；服务访问和导出仍需满足当前角色授权，角色变化会在后续调用时重新校验。
 - WRITE 包含新增、修改、技能同步及索引重建，不包含删除；READ 凭证不会因账号获得写授权而自动升级。收回写权限后已有 WRITE 凭证退为只读；重新授予后，尚未吊销或过期的 WRITE 凭证恢复写入。禁用用户后，其所有外部凭证不能继续调用。
 - 旧版 EXTERNAL_USER / ADMIN 凭证不再被接受，需重新创建 READ 或 WRITE 凭证。员工 Token 和旧 USER Token 继续沿用原授权规则。
 - 自助签发、列表、吊销及管理员授权入口均保留会话及 MFA 检查，浏览器写操作保留来源校验。第三方 MCP 的权限仍需在对应第三方服务管理。
@@ -102,9 +105,25 @@ Cursor 通过 ACP `session/new.mcpServers` 接收配置，请求头和环境变�
 - 收回写权限、吊销 Token、禁用用户、停用服务对相应 MCP 后续调用即时生效。采集器自动扫描单独由目标启用状态管理。
 - 个人飞书身份、扫描与规则设置、迁移方法见 [PERSONAL_WORK_COLLECTOR.md](PERSONAL_WORK_COLLECTOR.md)。
 
+## 服务角色与长期凭证
+
+迁移 `000039_mcp_access_and_lifetime.sql` 将三类权限分开：
+
+- **新建服务**：角色与权限中的 `mcp.create`；ADMIN、USER 默认拥有，USER 默认范围为 OWN，其他角色可由管理员授予。新建默认仅创建者和管理员可用，不自动获得其他服务权限。
+- **访问服务**：每个服务的 `access_roles`，作用于服务列表、员工绑定及任务下发；内置 MCP 每次调用重新校验当前用户角色。
+- **导出服务**：每个服务的 `export_roles`，须同时具有访问权限。访问角色不会自动获得导出或编辑权。创建者和 ADMIN / SUPER_ADMIN 始终可管理、访问和导出，创建者由服务端记录，客户端不能冒充或转移。
+
+两个内置服务的访问、导出角色默认都是 `["*"]`（包括以后新增的角色）。自定义服务默认均为 `[]`（仅创建者和管理员）；创建者或管理员可在服务编辑页分别勾选角色。升级时已有服务保留原来的全员访问、导出范围，避免切断已有员工绑定；新建服务才使用仅本人默认值。旧自定义服务从创建审计恢复创建者；无可用记录的服务由管理员调整角色。
+
+导出弹窗可勾选「生成长期凭证」，请求字段为 `never_expires: true`，支持 JSON 和 TOML、两个内置服务。未勾选仍为 90 天。新签发的长期凭证明确保存 `never_expires` 标记、无到期时间；旧的无到期时间外部凭证不会因此自动升级。所有凭证仍检查用户状态、服务状态和吊销记录；从「外部授权」可随时吊销本人的单份凭证。
+
+收回内置服务的访问或导出角色后，已导出的凭证在后续请求中立即拒绝访问；重新授权不会恢复已吊销的凭证。第三方 Key 的有效期和吊销由对应第三方服务管理，平台只控制谁能从平台导出配置，不改变第三方 Key 本身。
+
 ## 环境变量
 
 | 变量 | 说明 |
 |------|------|
 | `AIE_MCP_PUBLIC_URL` | 下发给工作站的 MCP URL（默认 `http://127.0.0.1{HTTPAddr}/mcp`） |
 | `CURSOR_SKILLS_DIR` | 工作站技能安装目录（默认 `~/.cursor/skills`） |
+
+迁移 `000040_mcp_create_own_scope.sql` 修正此前 USER 的 `mcp.create` 默认范围。该权限无论配置为 OWN 或 ALL，都只允许创建归属当前用户的服务，不属于管理员级权限，不会单独触发强制 TOTP；ADMIN / SUPER_ADMIN 及拥有其他全局管理权限的角色仍需完成 MFA。权限更正后，现有会话会在下一次请求重新判定，无需重新登录或绑定 TOTP。

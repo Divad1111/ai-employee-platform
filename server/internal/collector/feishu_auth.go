@@ -137,6 +137,13 @@ type oauthState struct {
 	Expires     time.Time `json:"expires"`
 }
 
+func (s *Service) oauthApp(ctx context.Context, p Profile, c Credentials) (string, string, error) {
+	if s.PlatformApp != nil {
+		return s.PlatformApp()
+	}
+	return s.app(ctx, p, c)
+}
+
 func (s *Service) BeginOAuth(ctx context.Context, owner, redirect, browser string) (string, error) {
 	if err := s.active(ctx, owner); err != nil {
 		return "", err
@@ -149,7 +156,7 @@ func (s *Service) BeginOAuth(ctx context.Context, owner, redirect, browser strin
 	if err != nil {
 		return "", err
 	}
-	appID, _, err := s.app(ctx, p, c)
+	appID, _, err := s.oauthApp(ctx, p, c)
 	if err != nil {
 		return "", err
 	}
@@ -194,7 +201,7 @@ func (s *Service) CompleteOAuth(ctx context.Context, state, code, browser string
 	if err != nil {
 		return "", err
 	}
-	id, appSecret, err := s.app(ctx, p, c)
+	id, appSecret, err := s.oauthApp(ctx, p, c)
 	if err != nil {
 		return "", err
 	}
@@ -209,6 +216,10 @@ func (s *Service) CompleteOAuth(ctx context.Context, state, code, browser string
 	}
 	if err = s.acceptToken(ctx, &p, &c, data); err != nil {
 		return "", err
+	}
+	p.OAuthAppID = id
+	if s.PlatformApp != nil {
+		p.FeishuAppID, c.AppSecret = "", ""
 	}
 	return o.Owner, s.saveProfile(ctx, p, &c)
 }
@@ -254,6 +265,8 @@ func (s *Service) acceptToken(ctx context.Context, p *Profile, c *Credentials, d
 	return nil
 }
 
+var errPersonalAuthorization = errors.New("个人飞书授权不可用")
+
 func (s *Service) accessToken(ctx context.Context, owner, identity string) (string, error) {
 	if err := s.active(ctx, owner); err != nil {
 		return "", err
@@ -287,7 +300,17 @@ func (s *Service) accessToken(ctx context.Context, owner, identity string) (stri
 		return "", errors.New("identity 只能为 user 或 app")
 	}
 	if c.AccessToken == "" || p.FeishuOpenID == "" {
-		return "", errors.New("请先在个人设置中授权飞书用户身份")
+		return "", fmt.Errorf("请先在个人设置中授权飞书用户身份：%w", errPersonalAuthorization)
+	}
+	if s.PlatformApp != nil {
+		id, _, e := s.PlatformApp()
+		grantApp := p.OAuthAppID
+		if grantApp == "" {
+			grantApp = p.FeishuAppID
+		}
+		if e != nil || (grantApp != "" && grantApp != id) {
+			return "", fmt.Errorf("平台飞书应用已改变，请重新连接我的飞书账号：%w", errPersonalAuthorization)
+		}
 	}
 	if p.ExpiresAt != nil && time.Until(*p.ExpiresAt) > 2*time.Minute {
 		return c.AccessToken, nil
@@ -306,15 +329,15 @@ func (s *Service) accessToken(ctx context.Context, owner, identity string) (stri
 		return "", err
 	}
 	if c.AccessToken == "" {
-		return "", errors.New("飞书授权已断开")
+		return "", fmt.Errorf("飞书授权已断开：%w", errPersonalAuthorization)
 	}
 	if p.ExpiresAt != nil && time.Until(*p.ExpiresAt) > 2*time.Minute {
 		return c.AccessToken, nil
 	}
 	if c.RefreshToken == "" || p.RefreshExpiresAt != nil && time.Now().After(*p.RefreshExpiresAt) {
-		return "", errors.New("飞书个人授权已过期，请重新授权")
+		return "", fmt.Errorf("飞书个人授权已过期，请重新授权：%w", errPersonalAuthorization)
 	}
-	id, appSecret, err := s.app(ctx, p, c)
+	id, appSecret, err := s.oauthApp(ctx, p, c)
 	if err != nil {
 		return "", err
 	}
@@ -336,7 +359,10 @@ func (s *Service) Feishu(ctx context.Context, owner, identity, method, path stri
 	if !strings.HasPrefix(path, "/open-apis/") || strings.Contains(path, "..") || strings.ContainsAny(path, "?#\\") {
 		return nil, errors.New("无效飞书资源路径")
 	}
-	token, err := s.accessToken(ctx, owner, identity)
+	token, scoped, err := s.scopedReadToken(ctx, owner, method, path)
+	if !scoped {
+		token, err = s.accessToken(ctx, owner, identity)
+	}
 	if err != nil {
 		return nil, err
 	}

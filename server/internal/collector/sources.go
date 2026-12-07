@@ -93,7 +93,7 @@ func validateTarget(t Target) error {
 			return errors.New("读取范围示例：A1:AZ1000")
 		}
 	}
-	if id := text(t.Config, "identity"); id != "" && id != "user" && id != "app" {
+	if id := text(t.Config, "identity"); id != "" && id != "user" && id != "app" && id != "auto" {
 		return errors.New("无效访问身份")
 	}
 	return nil
@@ -172,10 +172,16 @@ func (s *Service) fetchJira(ctx context.Context, t Target, p Profile, since time
 	}
 	items := []Item{}
 	for start := 0; start < 10000; {
-		q := url.Values{"jql": {jql}, "startAt": {strconv.Itoa(start)}, "maxResults": {"100"}}
+		q := url.Values{"jql": {jql}, "startAt": {strconv.Itoa(start)}, "maxResults": {"100"}, "expand": {"names,changelog"}}
 		data, err := s.request(ctx, http.MethodGet, strings.TrimRight(p.JiraURL, "/")+"/rest/api/2/search?"+q.Encode(), bearer, headers, nil)
 		if err != nil {
 			return fetchResult{}, err
+		}
+		fieldNames := map[string]string{}
+		for key, value := range object(data["names"]) {
+			if name, ok := value.(string); ok {
+				fieldNames[key] = name
+			}
 		}
 		rows := array(data["issues"])
 		for _, v := range rows {
@@ -183,13 +189,13 @@ func (s *Service) fetchJira(ctx context.Context, t Target, p Profile, since time
 			fields := object(r["fields"])
 			id := text(r, "key")
 			assignee := object(fields["assignee"])
-			names := []string{text(assignee, "name"), text(assignee, "accountId"), text(assignee, "displayName")}
+			names := jiraAssigneeNames(assignee)
 			if boolean(t.Config, "only_mine", true) && !matchesAny(names, append([]string{p.JiraAccount, p.DisplayName}, p.Aliases...)) {
 				continue
 			}
 			status := text(object(fields["status"]), "name")
 			items = append(items, Item{ID: t.ID + ":" + id, TargetID: t.ID, Source: t.Source, ExternalID: id, Title: text(fields, "summary"), URL: strings.TrimRight(p.JiraURL, "/") + "/browse/" + id,
-				Status: status, Done: isDone(status, t.Config) || text(object(object(fields["status"])["statusCategory"]), "key") == "done", DueDate: dateValueAt(fields["duedate"], p.Timezone), Assignees: names, Fields: fields, UpdatedAt: time.Now().UTC()})
+				Status: status, Done: isDone(status, t.Config) || text(object(object(fields["status"])["statusCategory"]), "key") == "done", DueDate: dateValueAt(fields["duedate"], p.Timezone), Assignees: names, Fields: fields, FieldNames: fieldNames, JiraHistory: jiraHistories(r, since), UpdatedAt: time.Now().UTC()})
 		}
 		start += len(rows)
 		if start >= integer(data, "total", start) || len(rows) == 0 {
@@ -214,6 +220,15 @@ func (s *Service) fetchSheet(ctx context.Context, t Target, p Profile) ([]Item, 
 	return s.fetchSheetRows(ctx, t, p, false)
 }
 func (s *Service) fetchSheetRows(ctx context.Context, t Target, p Profile, contentRead bool) ([]Item, error) {
+	var readErr error
+	ctx, _, readErr = s.targetReadContext(ctx, t)
+	if readErr != nil {
+		return nil, readErr
+	}
+	p = readProfile(ctx, p)
+	if boolean(t.Config, "discover_wiki_siblings", false) {
+		return s.fetchSiblingSheets(ctx, t, p, contentRead)
+	}
 	identity := text(t.Config, "identity")
 	kind, token, _, err := s.resolveRef(ctx, t.OwnerID, identity, t.URL)
 	if err != nil {
@@ -264,6 +279,25 @@ func (s *Service) fetchSheetRows(ctx context.Context, t Target, p Profile, conte
 		}
 		rows := array(object(data["valueRange"])["values"])
 		header := integer(t.Config, "header_row", 1) - 1
+		if boolean(t.Config, "auto_header", false) {
+			personCols := stringsOf(t.Config["person_columns"])
+			if len(personCols) == 0 {
+				personCols = []string{"负责人", "开发人", "验收人"}
+			}
+			for i, row := range rows[:min(len(rows), 20)] {
+				found := false
+				for _, cell := range array(row) {
+					if contains(personCols, cellText(cell)) {
+						found = true
+						break
+					}
+				}
+				if found {
+					header = i
+					break
+				}
+			}
+		}
 		if header < 0 || header >= len(rows) {
 			return nil, errors.New("表头行超出读取范围")
 		}
@@ -288,11 +322,18 @@ func (s *Service) fetchSheetRows(ctx context.Context, t Target, p Profile, conte
 				}
 			}
 			if !has {
+				if boolean(t.Config, "skip_unmatched_sheets", false) && boolean(t.Config, "discover_sheets", false) {
+					continue
+				}
 				return nil, errors.New("工作表缺少配置的人员列，请检查表头与字段映射")
 			}
 		}
 		idCol := valueOr(text(t.Config, "id_column"), "单号")
 		titleCol := valueOr(text(t.Config, "title_column"), "标题")
+		if i := integer(t.Config, "title_column_index", 0); i > 0 && i <= len(labels) {
+			titleCol = labels[i-1]
+		}
+		occurrences := map[string]int{}
 		statusCol := valueOr(text(t.Config, "status_column"), "状态")
 		dueCol := valueOr(text(t.Config, "due_column"), "截止日期")
 		for rowIndex, row := range rows[header+1:] {
@@ -326,14 +367,23 @@ func (s *Service) fetchSheetRows(ctx context.Context, t Target, p Profile, conte
 			if external == "" {
 				external = digest([]any{title, people})[:24]
 			}
+			if boolean(t.Config, "duplicate_occurrence", false) && !contentRead {
+				occurrences[external]++
+				external = external + ":" + strconv.Itoa(occurrences[external])
+			}
 			itemID := t.ID + ":" + id + ":" + external
 			if seen[itemID] {
 				return nil, fmt.Errorf("工作表 %s 存在重复标识，请配置唯一标识列（数据行 %d）", text(tab, "title"), rowIndex+header+2)
 			}
 			seen[itemID] = true
 			status := text(fields, statusCol)
-			items = append(items, Item{ID: itemID, TargetID: t.ID, Source: "sheet", ExternalID: external, Title: title, URL: "https://feishu.cn/sheets/" + token + "?sheet=" + id,
-				Status: status, Done: isDone(status, t.Config), DueDate: dateValueAt(fields[dueCol], p.Timezone), Assignees: people, Fields: fields, UpdatedAt: time.Now().UTC()})
+			meta := sheetMetadata(region, rowIndex+header+1, labels, text(tab, "title"), stringsOf(t.Config["notify_fields"]))
+			link, _ := url.Parse(t.URL)
+			query := link.Query()
+			query.Set("sheet", id)
+			link.RawQuery = query.Encode()
+			items = append(items, Item{ID: itemID, TargetID: t.ID, Source: "sheet", ExternalID: external, Title: title, URL: link.String(),
+				Status: status, Done: isDone(status, t.Config), DueDate: dateValueAt(fields[dueCol], p.Timezone), Assignees: people, Fields: fields, Sheet: meta, UpdatedAt: time.Now().UTC()})
 		}
 	}
 	for _, id := range selected {

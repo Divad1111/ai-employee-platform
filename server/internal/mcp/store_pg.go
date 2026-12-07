@@ -20,7 +20,7 @@ func NewPGStore(db *sql.DB) Store {
 
 func (s *pgStore) ListServers(ctx context.Context) ([]*MCPServer, error) {
 	query := `
-		SELECT s.id, s.name, s.description, s.server_type, s.transport, s.endpoint, s.config, s.status, s.created_at, s.updated_at,
+		SELECT s.id, s.name, s.description, s.server_type, s.transport, s.endpoint, s.config, s.status, s.created_at, s.updated_at, s.created_by, s.access_roles, s.export_roles,
 		       COUNT(b.id) FILTER (WHERE b.enabled = TRUE) as bound_count
 		FROM mcp_servers s
 		LEFT JOIN employee_mcp_bindings b ON s.id = b.mcp_server_id
@@ -36,14 +36,21 @@ func (s *pgStore) ListServers(ctx context.Context) ([]*MCPServer, error) {
 	var out []*MCPServer
 	for rows.Next() {
 		var (
-			srv       MCPServer
-			configRaw []byte
+			srv                  MCPServer
+			configRaw            []byte
+			accessRaw, exportRaw []byte
 		)
 		if err := rows.Scan(
 			&srv.ID, &srv.Name, &srv.Description, &srv.ServerType, &srv.Transport,
-			&srv.Endpoint, &configRaw, &srv.Status, &srv.CreatedAt, &srv.UpdatedAt,
+			&srv.Endpoint, &configRaw, &srv.Status, &srv.CreatedAt, &srv.UpdatedAt, &srv.CreatedBy, &accessRaw, &exportRaw,
 			&srv.BoundEmployeeCount,
 		); err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal(accessRaw, &srv.AccessRoles); err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal(exportRaw, &srv.ExportRoles); err != nil {
 			return nil, err
 		}
 		if len(configRaw) > 0 {
@@ -59,7 +66,7 @@ func (s *pgStore) ListServers(ctx context.Context) ([]*MCPServer, error) {
 
 func (s *pgStore) GetServer(ctx context.Context, id string) (*MCPServer, error) {
 	query := `
-		SELECT s.id, s.name, s.description, s.server_type, s.transport, s.endpoint, s.config, s.status, s.created_at, s.updated_at,
+		SELECT s.id, s.name, s.description, s.server_type, s.transport, s.endpoint, s.config, s.status, s.created_at, s.updated_at, s.created_by, s.access_roles, s.export_roles,
 		       COUNT(b.id) FILTER (WHERE b.enabled = TRUE) as bound_count
 		FROM mcp_servers s
 		LEFT JOIN employee_mcp_bindings b ON s.id = b.mcp_server_id
@@ -67,18 +74,25 @@ func (s *pgStore) GetServer(ctx context.Context, id string) (*MCPServer, error) 
 		GROUP BY s.id
 	`
 	var (
-		srv       MCPServer
-		configRaw []byte
+		srv                  MCPServer
+		configRaw            []byte
+		accessRaw, exportRaw []byte
 	)
 	err := s.db.QueryRowContext(ctx, query, id).Scan(
 		&srv.ID, &srv.Name, &srv.Description, &srv.ServerType, &srv.Transport,
-		&srv.Endpoint, &configRaw, &srv.Status, &srv.CreatedAt, &srv.UpdatedAt,
+		&srv.Endpoint, &configRaw, &srv.Status, &srv.CreatedAt, &srv.UpdatedAt, &srv.CreatedBy, &accessRaw, &exportRaw,
 		&srv.BoundEmployeeCount,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrServerNotFound
 	}
 	if err != nil {
+		return nil, err
+	}
+	if err := json.Unmarshal(accessRaw, &srv.AccessRoles); err != nil {
+		return nil, err
+	}
+	if err := json.Unmarshal(exportRaw, &srv.ExportRoles); err != nil {
 		return nil, err
 	}
 	if len(configRaw) > 0 {
@@ -91,33 +105,37 @@ func (s *pgStore) GetServer(ctx context.Context, id string) (*MCPServer, error) 
 }
 
 func (s *pgStore) CreateServer(ctx context.Context, srv *MCPServer) error {
+	accessRaw, _ := json.Marshal(append([]string{}, srv.AccessRoles...))
+	exportRaw, _ := json.Marshal(append([]string{}, srv.ExportRoles...))
 	configRaw, _ := json.Marshal(srv.Config)
 	if srv.Config == nil {
 		configRaw = []byte("{}")
 	}
 	query := `
-		INSERT INTO mcp_servers (id, name, description, server_type, transport, endpoint, config, status, created_at, updated_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NOW(), NOW())
+		INSERT INTO mcp_servers (id, name, description, server_type, transport, endpoint, config, status, created_at, updated_at, created_by, access_roles, export_roles)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NOW(), NOW(), $9, $10, $11)
 	`
 	_, err := s.db.ExecContext(ctx, query,
 		srv.ID, srv.Name, srv.Description, srv.ServerType, srv.Transport,
-		srv.Endpoint, configRaw, srv.Status,
+		srv.Endpoint, configRaw, srv.Status, srv.CreatedBy, accessRaw, exportRaw,
 	)
 	return err
 }
 
 func (s *pgStore) UpdateServer(ctx context.Context, srv *MCPServer) error {
+	accessRaw, _ := json.Marshal(append([]string{}, srv.AccessRoles...))
+	exportRaw, _ := json.Marshal(append([]string{}, srv.ExportRoles...))
 	configRaw, _ := json.Marshal(srv.Config)
 	if srv.Config == nil {
 		configRaw = []byte("{}")
 	}
 	query := `
 		UPDATE mcp_servers
-		SET name = $2, description = $3, transport = $4, endpoint = $5, config = $6, status = $7, updated_at = NOW()
+		SET name = $2, description = $3, transport = $4, endpoint = $5, config = $6, status = $7, access_roles = $8, export_roles = $9, updated_at = NOW()
 		WHERE id = $1
 	`
 	res, err := s.db.ExecContext(ctx, query,
-		srv.ID, srv.Name, srv.Description, srv.Transport, srv.Endpoint, configRaw, srv.Status,
+		srv.ID, srv.Name, srv.Description, srv.Transport, srv.Endpoint, configRaw, srv.Status, accessRaw, exportRaw,
 	)
 	if err != nil {
 		return err
@@ -313,11 +331,11 @@ func (s *pgStore) ListBindingsByEmployee(ctx context.Context, employeeID string)
 	var out []*EmployeeMCPBinding
 	for rows.Next() {
 		var (
-			b                EmployeeMCPBinding
-			allowedRaw       []byte
-			deniedRaw        []byte
-			cfgRaw           []byte
-			credID           sql.NullString
+			b          EmployeeMCPBinding
+			allowedRaw []byte
+			deniedRaw  []byte
+			cfgRaw     []byte
+			credID     sql.NullString
 		)
 		if err := rows.Scan(
 			&b.ID, &b.EmployeeID, &b.MCPServerID, &credID, &b.Enabled,
@@ -534,7 +552,7 @@ func (s *pgStore) CreateBinding(ctx context.Context, b *EmployeeMCPBinding) erro
 		INSERT INTO employee_mcp_bindings (
 			id, employee_id, mcp_server_id, credential_id, enabled,
 			allowed_tools, denied_tools, config, created_at, updated_at
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NOW(), NOW())
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NOW(), NOW(), $9, $10, $11)
 	`
 	_, err := s.db.ExecContext(ctx, query,
 		b.ID, b.EmployeeID, b.MCPServerID, cred, b.Enabled,

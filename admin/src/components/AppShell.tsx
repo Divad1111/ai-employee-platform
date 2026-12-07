@@ -74,7 +74,7 @@ const navSections: NavSection[] = [
   {
     title: '能力与协同扩展',
     items: [
-      { to: '/mcp-servers', label: 'MCP 服务管理', icon: IconPlug, perm: 'workflow.read', end: true },
+      { to: '/mcp-servers', label: 'MCP 服务', icon: IconPlug, end: true },
       { to: '/mcp-servers/personal-work-collector', label: '工作采集中心', icon: IconFileText },
       { to: '/software', label: '软件管理', icon: IconPackage, perm: 'infra.read', allScope: true },
       { to: '/infrastructure/deployments', label: '部署任务', icon: IconClock, perm: 'infra.read', allScope: true },

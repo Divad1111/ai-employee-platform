@@ -15,12 +15,16 @@ import (
 	"github.com/ai-employee-platform/server/internal/secret"
 )
 
-func (d Deps) handleFeishuGetConfig(w http.ResponseWriter, _ *http.Request, _ *auth.Session) {
+func (d Deps) handleFeishuGetConfig(w http.ResponseWriter, r *http.Request, _ *auth.Session) {
 	if d.Feishu == nil {
 		writeErr(w, http.StatusServiceUnavailable, "feishu 未启用")
 		return
 	}
-	writeJSON(w, http.StatusOK, d.Feishu.GetConfigPublic())
+	b, _ := json.Marshal(d.Feishu.GetConfigPublic())
+	out := map[string]any{}
+	_ = json.Unmarshal(b, &out)
+	out["oauth_redirect_uri"], _ = d.collectorCallbackURL(r)
+	writeJSON(w, http.StatusOK, out)
 }
 
 func (d Deps) handleFeishuStatus(w http.ResponseWriter, r *http.Request, _ *auth.Session) {

@@ -16,8 +16,9 @@ import (
 
 // Service 协调 MCP Server、Credential 与 Employee 绑定的领域服务。
 type Service struct {
-	store     Store
-	secretMgr *secret.Manager
+	store            Store
+	secretMgr        *secret.Manager
+	ResolvePrincipal func(context.Context, string) (Principal, error)
 }
 
 // NewService 创建 MCP 业务服务。
@@ -36,6 +37,9 @@ func (s *Service) Store() Store {
 // ---------- MCP Server 业务逻辑 ----------
 
 type CreateServerInput struct {
+	CreatedBy   string         `json:"-"`
+	AccessRoles []string       `json:"access_roles"`
+	ExportRoles []string       `json:"export_roles"`
 	ID          string         `json:"id"`
 	Name        string         `json:"name"`
 	Description string         `json:"description"`
@@ -76,13 +80,19 @@ func (s *Service) CreateServer(ctx context.Context, in CreateServerInput) (*MCPS
 	if _, reserved := mcpauth.FindBuiltin(name); reserved {
 		return nil, errors.New("内置服务名称不可用于自定义服务")
 	}
+	if _, err := s.store.GetServer(ctx, id); err == nil {
+		return nil, errors.New("MCP 服务 ID 已存在")
+	} else if !errors.Is(err, ErrServerNotFound) {
+		return nil, err
+	}
 	status := strings.ToLower(strings.TrimSpace(in.Status))
 	if status == "" {
 		status = StatusActive
 	}
 
 	srv := &MCPServer{
-		ID:          id,
+		ID:        id,
+		CreatedBy: in.CreatedBy, AccessRoles: append([]string{}, in.AccessRoles...), ExportRoles: append([]string{}, in.ExportRoles...),
 		Name:        name,
 		Description: strings.TrimSpace(in.Description),
 		ServerType:  ServerTypeCustom,
@@ -104,6 +114,12 @@ func (s *Service) UpdateServer(ctx context.Context, id string, in CreateServerIn
 	if err != nil {
 		return nil, err
 	}
+	if in.AccessRoles != nil {
+		srv.AccessRoles = append([]string{}, in.AccessRoles...)
+	}
+	if in.ExportRoles != nil {
+		srv.ExportRoles = append([]string{}, in.ExportRoles...)
+	}
 	if srv.ServerType == ServerTypeBuiltin {
 		if in.Status != "" && in.Status != StatusActive && in.Status != StatusDisabled {
 			return nil, errors.New("无效服务状态")
@@ -117,16 +133,19 @@ func (s *Service) UpdateServer(ctx context.Context, id string, in CreateServerIn
 	if _, reserved := mcpauth.FindBuiltin(in.Name); reserved {
 		return nil, errors.New("内置服务名称不可用于自定义服务")
 	}
-	if in.Name != "" {
-		srv.Name = strings.TrimSpace(in.Name)
-	}
-	srv.Description = strings.TrimSpace(in.Description)
-	if in.Transport != "" {
-		srv.Transport = strings.ToLower(strings.TrimSpace(in.Transport))
-	}
-	srv.Endpoint = strings.TrimSpace(in.Endpoint)
-	if in.Config != nil {
-		srv.Config = in.Config
+	// Role-only and status-only edits must preserve endpoint and configuration.
+	if in.Name != "" || in.Description != "" || in.Transport != "" || in.Endpoint != "" || in.Config != nil {
+		if in.Name != "" {
+			srv.Name = strings.TrimSpace(in.Name)
+		}
+		srv.Description = strings.TrimSpace(in.Description)
+		if in.Transport != "" {
+			srv.Transport = strings.ToLower(strings.TrimSpace(in.Transport))
+		}
+		srv.Endpoint = strings.TrimSpace(in.Endpoint)
+		if in.Config != nil {
+			srv.Config = in.Config
+		}
 	}
 	if in.Status != "" {
 		srv.Status = strings.ToLower(strings.TrimSpace(in.Status))

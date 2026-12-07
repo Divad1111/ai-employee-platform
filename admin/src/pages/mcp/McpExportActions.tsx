@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react'
-import { createExternalMCPToken, exportMCPServers, getExternalMCPPolicy, listMCPExportTokens, revokeOwnExternalMCPToken } from '../../api/mcp'
+import { getExternalMCPPolicy, listMCPExportTokens, revokeOwnExternalMCPToken } from '../../api/mcp'
 import { type MCPToken } from '../../api/workflowmcp'
 import { IconKey } from '../../components/Icons'
-import { usePerm } from '../../stores/permissions'
+import { PersonalMcpExportDialog } from './PersonalMcpExportDialog'
 
 type Props = {
   disabled: boolean
@@ -12,21 +12,18 @@ type Props = {
 }
 
 export function McpExportActions({ disabled, onMessage, onError, selfService = false }: Props) {
-  const { canAll } = usePerm()
   const [format, setFormat] = useState<'json' | 'codex'>('json')
   const [scope, setScope] = useState<'READ' | 'WRITE'>('READ')
   const [canWrite, setCanWrite] = useState(false)
   const [collectorWrite, setCollectorWrite] = useState(false)
   const [collectorScope, setCollectorScope] = useState<'READ' | 'WRITE'>('READ')
-  const [services, setServices] = useState<string[]>(['workflow-mcp', 'personal-work-collector'])
   const [policyLoaded, setPolicyLoaded] = useState(false)
-  const [label, setLabel] = useState('')
-  const [exporting, setExporting] = useState(false)
+  const [showExport, setShowExport] = useState(false)
+  const exporting = showExport
   const [showTokens, setShowTokens] = useState(false)
   const [tokens, setTokens] = useState<MCPToken[]>([])
   const [tokensBusy, setTokensBusy] = useState(false)
   const [tokenError, setTokenError] = useState('')
-  const canExport = selfService || (canAll('workflow.grant') && canAll('workflow.read'))
 
   useEffect(() => {
     let active = true
@@ -36,39 +33,7 @@ export function McpExportActions({ disabled, onMessage, onError, selfService = f
     return () => { active = false }
   }, [])
 
-  async function download() {
-    if (exporting) return
-    setExporting(true)
-    onError('')
-    onMessage('')
-    try {
-      const result = selfService
-        ? await createExternalMCPToken(format, 'READ', label, services.map(service => ({ service, scope: service === 'workflow-mcp' ? scope : collectorScope })))
-        : await exportMCPServers(format, scope, collectorScope)
-      const blob = new Blob([result.content], {
-        type: format === 'json' ? 'application/json;charset=utf-8' : 'text/plain;charset=utf-8',
-      })
-      const url = URL.createObjectURL(blob)
-      const link = document.createElement('a')
-      link.href = url
-      link.download = result.filename
-      document.body.appendChild(link)
-      link.click()
-      link.remove()
-      window.setTimeout(() => URL.revokeObjectURL(url), 1000)
-      const expiry = result.token?.expires_at
-        ? `内置服务授权有效期至 ${new Date(result.token.expires_at).toLocaleDateString()}，可在“外部授权”中吊销。`
-        : ''
-      const usage = format === 'codex'
-        ? '将文件中的 MCP 配置合并到 ~/.codex/config.toml。'
-        : '可直接导入 Cursor，或合并到 .cursor/mcp.json。'
-      onMessage(`${selfService ? `已创建凭证并下载 ${result.server_count} 个内置 MCP 配置。` : `已导出全部 ${result.server_count} 个 MCP 服务。`}${usage}${expiry}${(result.warnings || []).join('；')}`)
-    } catch (error: unknown) {
-      onError(error instanceof Error ? error.message : String(error))
-    } finally {
-      setExporting(false)
-    }
-  }
+  function download() { onError(''); onMessage(''); setShowExport(true) }
 
   async function openTokens() {
     setShowTokens(true)
@@ -106,14 +71,7 @@ export function McpExportActions({ disabled, onMessage, onError, selfService = f
   return (
     <>
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', flexWrap: 'wrap', gap: 8, marginLeft: 'auto' }}>
-        {canExport && (
-          <>
-            {selfService && <input aria-label="外部凭证名称" placeholder="名称，例如我的 Cursor" maxLength={80}
-              value={label} disabled={exporting} onChange={event => setLabel(event.target.value)} />}
-            {selfService && ['workflow-mcp', 'personal-work-collector'].map(service => <label key={service} style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-              <input type="checkbox" checked={services.includes(service)} disabled={exporting} onChange={e => setServices(current => e.target.checked ? [...current, service] : current.filter(s => s !== service))} />
-              {service === 'workflow-mcp' ? '工作流' : '工作采集器'}
-            </label>)}
+        <>
             <select aria-label="MCP 导出格式" value={format} disabled={exporting}
               onChange={event => setFormat(event.target.value as 'json' | 'codex')}>
               <option value="json">Cursor / JSON</option>
@@ -122,25 +80,23 @@ export function McpExportActions({ disabled, onMessage, onError, selfService = f
             <select aria-label="内置 MCP 外部授权范围" value={scope} disabled={exporting}
               onChange={event => setScope(event.target.value as 'READ' | 'WRITE')}>
               <option value="READ">工作流：只读</option>
-              {canWrite && (
-                <option value="WRITE">工作流：读写（不含删除）</option>
-              )}
+              <option value="WRITE" disabled={!canWrite}>{canWrite ? '工作流：读写（不含删除）' : '工作流：读写（需管理员授权）'}</option>
             </select>
             <select aria-label="采集器外部授权范围" value={collectorScope} disabled={exporting}
               onChange={event => setCollectorScope(event.target.value as 'READ' | 'WRITE')}>
               <option value="READ">采集器：只读</option>
-              {collectorWrite && <option value="WRITE">采集器：读写（不含删除）</option>}
+              <option value="WRITE" disabled={!collectorWrite}>{collectorWrite ? '采集器：读写（不含删除）' : '采集器：读写（需管理员授权）'}</option>
             </select>
             <button type="button" className="btn-primary" onClick={() => void download()}
-              disabled={disabled || exporting || !policyLoaded || selfService && !services.length}>
-              {exporting ? '正在导出…' : selfService ? '创建凭证并下载配置' : '导出 MCP'}
+              disabled={disabled || exporting || !policyLoaded}>
+              {exporting ? '正在选择…' : selfService ? '导出我的 MCP' : '导出 MCP'}
             </button>
-          </>
-        )}
+        </>
         <button type="button" className="btn-ghost" onClick={() => void openTokens()}>
           <IconKey size={15} />外部授权
         </button>
       </div>
+      {showExport && <PersonalMcpExportDialog format={format} scope={scope} collectorScope={collectorScope} onClose={() => setShowExport(false)} onDone={onMessage} />}
       {showTokens && (
         <div className="modal-backdrop">
           <div className="modal-card" role="dialog" aria-modal="true" aria-labelledby="mcp-export-tokens-title"
@@ -151,7 +107,7 @@ export function McpExportActions({ disabled, onMessage, onError, selfService = f
                 onClick={() => setShowTokens(false)}>✕</button>
             </div>
             <div className="modal-body">
-              <p>每份内置 MCP 凭证有效期 90 天。工作流与采集器分别授权，收回写权限后立即按只读校验。吊销只影响该份凭证。</p>
+              <p>内置 MCP 凭证默认 90 天；导出时勾选长期凭证则不过期，均可随时吊销。工作流与采集器分别授权，收回写权限后立即按只读校验。吊销只影响该份凭证。</p>
               <p>当前可创建：{canWrite ? '只读或读写（不含删除）' : '只读'}。只读凭证不会随账号授权自动升级。</p>
               <p className="form-hint">其他 MCP 使用原服务的认证；需要撤销时，请在对应服务中吊销或轮换凭证。</p>
               {tokenError && <p className="error" role="alert">{tokenError}</p>}
@@ -167,7 +123,7 @@ export function McpExportActions({ disabled, onMessage, onError, selfService = f
                           <td>{new Date(token.created_at).toLocaleString()}<div className="form-hint">{token.label} · {token.service === 'personal-work-collector' ? '采集器' : '工作流'}</div></td>
                           <td>{token.scope === 'READ' ? '只读' : token.scope === 'WRITE'
                             ? (token.service === 'personal-work-collector' ? collectorWrite : canWrite) ? '读写（不含删除）' : '只读（写权限已收回）' : '旧版授权，请重新创建'}</td>
-                          <td>{token.expires_at ? new Date(token.expires_at).toLocaleDateString() : '—'}</td>
+                          <td>{token.never_expires ? '长期（不过期）' : token.expires_at ? new Date(token.expires_at).toLocaleDateString() : '—'}</td>
                           <td>{token.last_used_at ? new Date(token.last_used_at).toLocaleString() : '未使用'}</td>
                           <td>{revoked ? '已吊销' : expired ? '已过期' : '有效'}</td>
                           <td><button type="button" className="btn-ghost btn-sm" disabled={tokensBusy || revoked || expired}

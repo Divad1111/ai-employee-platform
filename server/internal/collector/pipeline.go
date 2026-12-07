@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"sort"
 	"strconv"
 	"strings"
@@ -36,6 +35,14 @@ func comparableFields(item Item) map[string]any {
 		return fields
 	}
 	for k, v := range item.Fields {
+		if item.Source == "jira" {
+			// Legacy reconciliation does not treat viewer/watch/vote metadata as
+			// work-item edits. Keep real business and custom fields comparable.
+			if k == "lastViewed" || k == "watches" || k == "votes" {
+				continue
+			}
+			v = jiraComparableValue(v)
+		}
 		fields[k] = v
 	}
 	fields["status"], fields["title"], fields["assignee"], fields["due_date"] = item.Status, item.Title, item.Assignees, item.DueDate
@@ -72,7 +79,11 @@ func matchCondition(c Condition, e Event, p Profile, now time.Time) bool {
 	case "in":
 		return matchesAny([]string{v}, stringsOf(c.Value))
 	case "is_me":
-		return matchesAny(stringsOf(v), append([]string{p.DisplayName, p.FeishuName, p.FeishuOpenID, p.JiraAccount, p.MeegoUserKey}, p.Aliases...))
+		names := append([]string{p.DisplayName, p.FeishuName, p.FeishuOpenID, p.JiraAccount, p.MeegoUserKey}, p.Aliases...)
+		if c.Field == "assignee" && e.Item.Source == "jira" && e.LeftScope && matchesAny(jiraAssigneeNames(object(e.Before["assignee"])), names) {
+			return true
+		}
+		return matchesAny(stringsOf(v), names)
 	case "exists":
 		return v != ""
 	case "due_within":
@@ -99,6 +110,9 @@ func Evaluate(rules []Rule, e Event, p Profile, now time.Time) (string, string, 
 	})
 	for _, r := range rules {
 		if !r.Enabled || r.Source != "" && r.Source != e.Item.Source || r.TargetID != "" && r.TargetID != e.Item.TargetID {
+			continue
+		}
+		if len(r.LegacyWhen) > 0 && !legacyRuleMatches(r, e, p) {
 			continue
 		}
 		matches := 0
@@ -216,6 +230,17 @@ func (s *Service) Scan(ctx context.Context, owner, id string, preview bool, draf
 	if err != nil {
 		return finishError(err)
 	}
+	if target.Source != "jira" && target.Source != "meego" {
+		ctx, run.ReadIdentity, err = s.targetReadContext(ctx, target)
+		if err != nil {
+			return finishError(err)
+		}
+		p = readProfile(ctx, p)
+	}
+	if len(old.Items) > 0 && old.Items[0].ReadIdentity != run.ReadIdentity {
+		old = Snapshot{}
+		baseline = true
+	}
 	fetched, err := s.fetch(ctx, target, p, old.ScannedAt)
 	if err != nil {
 		return finishError(err)
@@ -234,13 +259,21 @@ func (s *Service) Scan(ctx context.Context, owner, id string, preview bool, draf
 		}
 	}
 	for _, item := range fetched.Items {
+		item.ReadIdentity = run.ReadIdentity
 		after[item.ID] = item
+	}
+	var jiraExits map[string]Item
+	if target.Source == "jira" && !fetched.Incremental && old.Version == target.Version && len(before) > 0 {
+		jiraExits, err = s.fetchJiraExits(ctx, target, p, before, after, old.ScannedAt)
+		if err != nil {
+			return finishError(err)
+		}
 	}
 	records := []Record{}
 	deliveries := map[string]*Delivery{}
 	// Serializes batch merge with other target scans and delivery claims.
 	if !preview {
-		outboxUnlock, e := s.lock(ctx, "outbox:"+owner, 2*time.Minute)
+		outboxUnlock, e := s.waitOutboxLock(ctx, owner)
 		if e != nil {
 			return finishError(e)
 		}
@@ -286,6 +319,7 @@ func (s *Service) Scan(ctx context.Context, owner, id string, preview bool, draf
 			kind = "created"
 		}
 		e := Event{ID: randomID(), Item: item, Kind: kind, ChangedFields: fields, Before: previous.Fields, At: now}
+		enrichEventChanges(&e, previous, old.ScannedAt)
 		action, ruleID, reason, minutes := Evaluate(rules, e, p, now)
 		if baseline && !target.NotifyBaseline {
 			action, reason = "record", "首次扫描建立基线"
@@ -300,7 +334,18 @@ func (s *Service) Scan(ctx context.Context, owner, id string, preview bool, draf
 	if !fetched.Incremental {
 		for id, item := range before {
 			if _, ok := after[id]; !ok {
-				e := Event{ID: randomID(), Item: item, Kind: "removed", ChangedFields: []string{"removed"}, At: now}
+				e := Event{ID: randomID(), Item: item, Kind: "removed", ChangedFields: []string{"removed"}, At: now, Before: item.Fields}
+				if current, verified := jiraExits[id]; verified {
+					update := Event{ID: e.ID, Item: current, Kind: "updated", LeftScope: true, Before: item.Fields, At: now,
+						ChangedFields: changed(comparableFields(item), comparableFields(current))}
+					enrichEventChanges(&update, item, old.ScannedAt)
+					if len(update.ChangeDetails) > 0 {
+						e = update
+					}
+				}
+				if e.Kind == "removed" {
+					enrichEventChanges(&e, item, old.ScannedAt)
+				}
 				var minutes int
 				e.Action, e.RuleID, e.Reason, minutes = Evaluate(rules, e, p, now)
 				run.Events = append(run.Events, e)
@@ -373,10 +418,31 @@ func (s *Service) Run(ctx context.Context) {
 				select {
 				case sem <- struct{}{}:
 					go func(t Target) { defer func() { <-sem }(); _, _ = s.Scan(ctx, t.OwnerID, t.ID, false, nil) }(t)
-				default:
+				case <-ctx.Done():
+					return
 				}
 			}
 			s.Deliver(ctx)
+		}
+	}
+}
+
+// Parallel scans for one owner serialize their short outbox transaction instead
+// of reporting a failed scan after a successful upstream read.
+func (s *Service) waitOutboxLock(ctx context.Context, owner string) (func(), error) {
+	waitCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	for {
+		unlock, err := s.lock(waitCtx, "outbox:"+owner, 2*time.Minute)
+		if !errors.Is(err, ErrBusy) {
+			return unlock, err
+		}
+		timer := time.NewTimer(25 * time.Millisecond)
+		select {
+		case <-waitCtx.Done():
+			timer.Stop()
+			return nil, waitCtx.Err()
+		case <-timer.C:
 		}
 	}
 }
@@ -407,6 +473,14 @@ func (s *Service) Deliver(ctx context.Context) {
 				return
 			}
 			d = current
+			for _, e := range d.Events {
+				if e.Item.ReadIdentity == "app" && !s.appTargetReadable(ctx, row.Owner, e.Item.TargetID) {
+					d.Status = "cancelled"
+					d.Error = "App 读取授权已撤销"
+					_ = s.Store.Commit(ctx, []Record{record(row.Owner, "delivery", d.ID, d)})
+					return
+				}
+			}
 			if s.active(ctx, row.Owner) != nil {
 				return
 			}
@@ -418,20 +492,21 @@ func (s *Service) Deliver(ctx context.Context) {
 			if err != nil {
 				return
 			}
-			parts := []string{}
+			var message notificationBody
 			for _, e := range d.Events {
-				parts = append(parts, fmt.Sprintf("[%s] %s\n%s\n%s", e.Item.Source, e.Item.Title, e.Reason, e.Item.URL))
+				if part := eventNotification(e, p); len(part) > 0 {
+					if len(message) > 0 {
+						message = append(message, plainLine(""))
+					}
+					message = append(message, part...)
+				}
 			}
-			message := strings.Join(parts, "\n\n")
-			if c.BotWebhook != "" {
-				_, err = s.request(ctx, "POST", c.BotWebhook, "", nil, map[string]any{"msg_type": "text", "content": map[string]string{"text": message}})
-			} else if p.NotifyChatID != "" {
-				content, _ := json.Marshal(map[string]string{"text": message})
-				_, err = s.Feishu(ctx, row.Owner, "user", "POST", "/open-apis/im/v1/messages", map[string][]string{"receive_id_type": {"chat_id"}},
-					map[string]any{"receive_id": p.NotifyChatID, "msg_type": "text", "content": string(content), "uuid": digest(d.ID)[:32]})
-			} else {
-				err = errors.New("未配置通知群或机器人 Webhook")
+			if len(message) == 0 {
+				d.Status, d.Error = "cancelled", "已过滤无业务变化的通知"
+				_ = s.Store.Commit(ctx, []Record{record(row.Owner, "delivery", d.ID, d)})
+				return
 			}
+			_, err = s.sendNotification(ctx, row.Owner, p, c, message, d.ID)
 			d.Attempts++
 			if err != nil {
 				d.Status, d.Error = "retry", err.Error()

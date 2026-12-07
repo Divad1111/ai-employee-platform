@@ -46,6 +46,7 @@ export function roleDisplayName(name: string, description?: string) {
 }
 
 const PERM_DESCRIPTIONS: Record<string, string> = {
+  'mcp.create': '新建 MCP 服务（默认仅本人；不自动授予其他服务访问或导出权）',
   'infra.read': '查看 PVE、软件和部署记录',
   'infra.manage': '管理 PVE、软件和更新策略',
   'infra.deploy': '创建虚拟机、部署与回滚软件',
