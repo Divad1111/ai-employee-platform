@@ -61,12 +61,12 @@ func (s *PostgresStore) CreateTask(ctx context.Context, c *Conversation, prompt 
 }
 
 const conversationCols = `id, employee_id, employee_name, owner_user_id, owner_open_id, chat_id,
-	COALESCE(current_job_id,''), COALESCE(card_message_id,''), status, active_provider, active_model, created_at, updated_at`
+	COALESCE(current_job_id,''), COALESCE(card_message_id,''), card_expired, status, active_provider, active_model, created_at, updated_at`
 
 func scanConversation(row interface{ Scan(...any) error }) (*Conversation, error) {
 	var c Conversation
 	err := row.Scan(&c.ID, &c.EmployeeID, &c.EmployeeName, &c.OwnerUserID, &c.OwnerOpenID, &c.ChatID,
-		&c.CurrentJobID, &c.CardMessageID, &c.Status, &c.Provider, &c.Model, &c.CreatedAt, &c.UpdatedAt)
+		&c.CurrentJobID, &c.CardMessageID, &c.CardExpired, &c.Status, &c.Provider, &c.Model, &c.CreatedAt, &c.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -80,7 +80,7 @@ func (s *PostgresStore) Get(ctx context.Context, id string) (*Conversation, erro
 func (s *PostgresStore) FindByJob(ctx context.Context, jobID string) (*Conversation, error) {
 	return scanConversation(s.db.QueryRowContext(ctx, `
 		SELECT c.id,c.employee_id,c.employee_name,c.owner_user_id,c.owner_open_id,c.chat_id,
-			COALESCE(c.current_job_id,''),COALESCE(c.card_message_id,''),c.status,c.active_provider,c.active_model,c.created_at,c.updated_at
+			COALESCE(c.current_job_id,''),COALESCE(c.card_message_id,''),c.card_expired,c.status,c.active_provider,c.active_model,c.created_at,c.updated_at
 		FROM task_conversations c
 		JOIN task_conversation_turns t ON t.conversation_id=c.id WHERE t.job_id=$1 AND c.merged_into_id IS NULL`, jobID))
 }
@@ -225,7 +225,9 @@ func (s *PostgresStore) SetRuntime(ctx context.Context, jobID, provider, model s
 }
 
 func (s *PostgresStore) SetCardMessageID(ctx context.Context, id, messageID string) error {
-	res, err := s.db.ExecContext(ctx, `UPDATE task_conversations SET card_message_id=$2,updated_at=NOW() WHERE id=$1`, id, messageID)
+	res, err := s.db.ExecContext(ctx, `UPDATE task_conversations
+		SET card_message_id=$2, card_expired=(card_message_id=$2 AND card_expired), updated_at=NOW()
+		WHERE id=$1`, id, messageID)
 	if err != nil {
 		return err
 	}
@@ -234,6 +236,12 @@ func (s *PostgresStore) SetCardMessageID(ctx context.Context, id, messageID stri
 		return ErrNotFound
 	}
 	return nil
+}
+
+func (s *PostgresStore) MarkCardExpired(ctx context.Context, id, messageID string) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE task_conversations SET card_expired=TRUE
+		WHERE id=$1 AND card_message_id=$2`, id, messageID)
+	return err
 }
 
 func (s *PostgresStore) SetTurnStatus(ctx context.Context, jobID, status string) error {

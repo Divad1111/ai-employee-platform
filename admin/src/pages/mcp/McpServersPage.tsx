@@ -1,5 +1,6 @@
 import { FormEvent, useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
+import { authTypes, invalidJiraPAT, isJira, jiraHint } from './credentialAuth'
 import { apiGet } from '../../api/client'
 import { getUser } from '../../stores/session'
 import { usePerm } from '../../stores/permissions'
@@ -18,6 +19,7 @@ import {
 import { PageFeatureGuide } from '../../components/PageFeatureGuide'
 import { StatusBadge } from '../../components/StatusBadge'
 import { McpExportActions } from './McpExportActions'
+import { McpRoleSelector, mcpRoleSummary, type McpRole } from './McpRoleSelector'
 import {
   IconKey,
   IconPlug,
@@ -30,6 +32,12 @@ import {
 
 type Tab = 'servers' | 'credentials'
 
+type DuplicateReport = {
+  checked: number
+  unavailable: number
+  groups: { provider: string; owner_ids: string[]; credential_ids: string[] }[]
+}
+
 type SimpleUser = {
   id: string
   username: string
@@ -37,12 +45,21 @@ type SimpleUser = {
 }
 
 export function McpServersPage() {
-  const { canAll } = usePerm()
-  const canWriteServer = canAll('workflow.write')
-  const canDeleteServer = canAll('workflow.delete')
+  const { canAll, can, ready, user } = usePerm()
+  const canChangeCredential = (code: string, c: Credential) => canAll(code) || (can(code) && !!user?.id &&
+    (c.created_by === user.id || (c.owner_type === 'USER' && c.owner_id === user.id)))
+  const canWriteServer = can('mcp.create')
+  const [roles, setRoles] = useState<McpRole[]>([])
+  const [serverAccess, setServerAccess] = useState<string[]>([])
+  const [serverExport, setServerExport] = useState<string[]>([])
+  const [serverError, setServerError] = useState('')
   const [tab, setTab] = useState<Tab>('servers')
   const [servers, setServers] = useState<MCPServer[]>([])
   const [credentials, setCredentials] = useState<Credential[]>([])
+  const canCompare = ['workflow.read', 'workflow.write', 'secret.read', 'user.read'].every(code => canAll(code))
+  const [checking, setChecking] = useState(false)
+  const [report, setReport] = useState<DuplicateReport | null>(null)
+  const [checkError, setCheckError] = useState('')
   const [users, setUsers] = useState<SimpleUser[]>([])
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
@@ -56,7 +73,6 @@ export function McpServersPage() {
   const [serverTransport, setServerTransport] = useState<'http' | 'sse' | 'stdio'>('http')
   const [serverEndpoint, setServerEndpoint] = useState('')
   const [serverHeaders, setServerHeaders] = useState('')
-  const [serverExportCredential, setServerExportCredential] = useState('auto')
 
   // Credential Modal
   const [showCredModal, setShowCredModal] = useState(false)
@@ -74,6 +90,7 @@ export function McpServersPage() {
   const [credHeaderPrefix, setCredHeaderPrefix] = useState('')
   const [credRawHeader, setCredRawHeader] = useState(false)
   const [credEnvName, setCredEnvName] = useState('')
+  const jiraHTTP = isJira(credProvider) && credInjection === 'header'
 
   const userMap = useMemo(() => {
     const map: Record<string, string> = {}
@@ -83,15 +100,40 @@ export function McpServersPage() {
     return map
   }, [users])
 
+  const duplicateIndex = useMemo(() => {
+    const index = new Map<string, number>()
+    if (canCompare) report?.groups.forEach((group, i) => {
+      group.credential_ids.forEach(id => index.set(id, i + 1))
+    })
+    return index
+  }, [report, canCompare])
+
+  async function checkDuplicates() {
+    setChecking(true)
+    setCheckError('')
+    setReport(null)
+    try {
+      setReport(await apiGet<DuplicateReport>('/credentials/duplicates'))
+    } catch (e) {
+      setCheckError(e instanceof Error ? e.message : '检测失败，请重试')
+    } finally {
+      setChecking(false)
+    }
+  }
+
   async function loadData() {
+    setReport(null)
+    setCheckError('')
     setLoading(true)
     setError('')
     try {
-      const [sRes, cRes, uRes] = await Promise.all([
+      const [sRes, cRes, uRes, rRes] = await Promise.all([
         listMCPServers(),
-        listCredentials(),
-        apiGet<{ items: SimpleUser[] }>('/users').catch(() => ({ items: [] })),
+        can('workflow.read') ? listCredentials() : Promise.resolve({ items: [] }),
+        canAll('user.read') ? apiGet<{ items: SimpleUser[] }>('/users').catch(() => ({ items: [] })) : Promise.resolve({ items: [] }),
+        apiGet<{ items: McpRole[] }>('/me/mcp-roles'),
       ])
+      setRoles(rRes.items || [])
       setServers(sRes.items || [])
       setCredentials(cRes.items || [])
       setUsers(uRes.items || [])
@@ -103,35 +145,35 @@ export function McpServersPage() {
   }
 
   useEffect(() => {
-    void loadData()
-  }, [])
+    if (ready) void loadData()
+  }, [ready])
 
   function openCreateServer() {
     setEditingServer(null)
+    setServerAccess([]); setServerExport([]); setServerError('')
     setServerName('')
     setServerDesc('')
     setServerTransport('http')
     setServerEndpoint('')
     setServerHeaders('')
-    setServerExportCredential('auto')
     setShowServerModal(true)
   }
 
   function openEditServer(s: MCPServer) {
     setEditingServer(s)
+    setServerAccess(s.access_roles || []); setServerExport(s.export_roles || []); setServerError('')
     setServerName(s.name)
     setServerDesc(s.description || '')
     setServerTransport(s.transport || 'http')
     setServerEndpoint(s.endpoint || '')
     const h = s.config?.headers ? JSON.stringify(s.config.headers, null, 2) : ''
     setServerHeaders(h)
-    setServerExportCredential(s.config && Object.hasOwn(s.config, 'export_credential_id')
-      ? (s.config.export_credential_id || 'none') : 'auto')
     setShowServerModal(true)
   }
 
   async function handleSaveServer(e: FormEvent) {
     e.preventDefault()
+    setServerError('')
     setError('')
     setMsg('')
     let headersObj: Record<string, string> | undefined
@@ -139,16 +181,15 @@ export function McpServersPage() {
       try {
         headersObj = JSON.parse(serverHeaders)
       } catch {
-        setError('自定义请求头 JSON 格式无效')
+        setServerError('自定义请求头 JSON 格式无效')
         return
       }
     }
     const config: MCPServer['config'] = { ...editingServer?.config, headers: headersObj || {} }
-    if (serverExportCredential === 'auto') delete config.export_credential_id
-    else config.export_credential_id = serverExportCredential === 'none' ? '' : serverExportCredential
     try {
       if (editingServer) {
         await updateMCPServer(editingServer.id, {
+          access_roles: serverAccess, export_roles: serverExport,
           name: serverName,
           description: serverDesc,
           transport: serverTransport,
@@ -158,6 +199,7 @@ export function McpServersPage() {
         setMsg(`MCP 服务 [${serverName}] 更新成功`)
       } else {
         await createMCPServer({
+          access_roles: serverAccess, export_roles: serverExport,
           name: serverName,
           description: serverDesc,
           transport: serverTransport,
@@ -169,7 +211,7 @@ export function McpServersPage() {
       setShowServerModal(false)
       await loadData()
     } catch (err: any) {
-      setError(err.message || String(err))
+      setServerError(err.message || String(err))
     }
   }
 
@@ -239,9 +281,13 @@ export function McpServersPage() {
     delete metadata.header_name
     delete metadata.header_prefix
     delete metadata.env_name
+    if (jiraHTTP && invalidJiraPAT(credSecret)) {
+      setCredError(jiraHint)
+      return
+    }
     if (credInjection === 'env') {
       metadata.env_name = credEnvName.trim()
-    } else {
+    } else if (!jiraHTTP) {
       if (credHeaderName.trim()) metadata.header_name = credHeaderName.trim()
       if (credRawHeader) metadata.header_prefix = ''
       else if (credHeaderPrefix.trim()) metadata.header_prefix = credHeaderPrefix.trim()
@@ -254,7 +300,7 @@ export function McpServersPage() {
           owner_type: credOwnerType,
           owner_id: effectiveOwnerId,
           provider: credProvider,
-          auth_type: credAuthType,
+          auth_type: jiraHTTP ? 'pat' : credAuthType,
           secret_value: credSecret || undefined,
           metadata,
         })
@@ -269,7 +315,7 @@ export function McpServersPage() {
           owner_type: credOwnerType,
           owner_id: effectiveOwnerId,
           provider: credProvider,
-          auth_type: credAuthType,
+          auth_type: jiraHTTP ? 'pat' : credAuthType,
           secret_value: credSecret,
           metadata,
         })
@@ -319,7 +365,7 @@ export function McpServersPage() {
               <span>添加 MCP 服务</span>
             </button>
             ) : null
-          ) : (
+          ) : can('workflow.write') && (
             <button type="button" className="btn-primary" onClick={openCreateCred}>
               <IconPlus size={15} />
               <span>新建身份凭证</span>
@@ -353,8 +399,8 @@ export function McpServersPage() {
         ]}
       />
 
-      {error ? <div className="banner banner-err">{error}</div> : null}
-      {msg ? <div className="banner banner-ok">{msg}</div> : null}
+      {error ? <div className="banner banner-err" role="alert">{error}</div> : null}
+      {msg ? <div className="banner banner-ok" role="status">{msg}</div> : null}
 
       {/* Tabs */}
       <div className="tab-nav">
@@ -369,6 +415,7 @@ export function McpServersPage() {
         </button>
         <button
           type="button"
+          hidden={!can('workflow.read')}
           className={`tab-btn ${tab === 'credentials' ? 'active' : ''}`}
           onClick={() => setTab('credentials')}
         >
@@ -384,11 +431,9 @@ export function McpServersPage() {
             <div style={{ flex: '1 1 240px', minWidth: 0 }}>
               <h2>已注册的 MCP 服务</h2>
               <p>数字员工在执行任务时，可按需动态加载并调用这些服务暴露的工具接口</p>
-              {canAll('workflow.grant') && canAll('workflow.read') && (
-                <p>导出全部已注册服务及连接凭证；内置服务默认签发 90 天只读授权。请仅将文件交给获授权的使用者。</p>
-              )}
+              <p>仅能导出获准访问和导出的服务，使用本人的凭证。内置授权默认 90 天，可勾选长期凭证。</p>
             </div>
-            <McpExportActions disabled={loading || servers.length === 0} onMessage={setMsg} onError={setError} />
+            <McpExportActions disabled={loading || !servers.some(s => s.can_export)} onMessage={setMsg} onError={setError} />
           </div>
 
           <div className="table-wrapper">
@@ -399,6 +444,7 @@ export function McpServersPage() {
                   <th style={{ width: 140 }}>服务类型</th>
                   <th style={{ minWidth: 240 }}>通信协议与端点</th>
                   <th style={{ minWidth: 220 }}>能力描述说明</th>
+                  <th style={{ minWidth: 220 }}>角色授权</th>
                   <th style={{ width: 110, textAlign: 'center' }}>绑定员工</th>
                   <th style={{ width: 100 }}>服务状态</th>
                   <th style={{ width: 190, minWidth: 190, textAlign: 'right' }}>操作</th>
@@ -469,6 +515,7 @@ export function McpServersPage() {
                           {s.description || '暂无描述说明'}
                         </div>
                       </td>
+                      <td><div>访问：{mcpRoleSummary(s.access_roles, roles)}</div><div>导出：{mcpRoleSummary(s.export_roles, roles)}</div><small>{s.can_manage ? '可管理' : s.can_export ? '可访问、可导出' : '仅可访问'}</small></td>
                       <td style={{ textAlign: 'center' }}>
                         <span className="badge badge-neutral" style={{ fontWeight: 600 }}>
                           {s.bound_employee_count ?? 0} 人
@@ -480,7 +527,7 @@ export function McpServersPage() {
                       <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
                         <div style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'flex-end', gap: 6, whiteSpace: 'nowrap' }}>
                           {isBuiltin ? (
-                            <Link
+                            <><Link
                               to={s.id === 'mcp-collector' ? '/mcp-servers/personal-work-collector' : '/mcp-servers/workflow-mcp'}
                               className="btn-primary btn-sm"
                               style={{ display: 'inline-flex', alignItems: 'center', gap: 5, textDecoration: 'none', whiteSpace: 'nowrap', flexShrink: 0 }}
@@ -488,9 +535,11 @@ export function McpServersPage() {
                               <IconSettings size={14} />
                               <span style={{ whiteSpace: 'nowrap' }}>进入配置与详情</span>
                             </Link>
-                          ) : canWriteServer || canDeleteServer ? (
+                            {s.id === 'mcp-collector' && <Link className="btn-ghost btn-sm" to="/mcp-servers/personal-work-collector?tab=webhooks">Webhook接入</Link>}
+                            {s.can_manage && <button type="button" className="btn-ghost btn-sm" onClick={() => openEditServer(s)}>角色授权</button>}</>
+                          ) : s.can_manage ? (
                             <>
-                              {canWriteServer ? (
+                              {s.can_manage ? (
                               <button
                                 type="button"
                                 className="btn-ghost btn-sm"
@@ -500,7 +549,7 @@ export function McpServersPage() {
                                 编辑
                               </button>
                               ) : null}
-                              {canDeleteServer ? (
+                              {s.can_manage ? (
                               <button
                                 type="button"
                                 className="btn-ghost btn-sm"
@@ -520,7 +569,7 @@ export function McpServersPage() {
                 })}
                 {servers.length === 0 ? (
                   <tr>
-                    <td colSpan={7} style={{ textAlign: 'center', padding: '2.5rem', color: 'var(--text-muted)' }}>
+                    <td colSpan={8} style={{ textAlign: 'center', padding: '2.5rem', color: 'var(--text-muted)' }}>
                       暂无已注册的 MCP 服务，点击右上角「添加 MCP 服务」注册
                     </td>
                   </tr>
@@ -536,7 +585,32 @@ export function McpServersPage() {
               <h2>身份凭证保管库 (Credentials)</h2>
               <p>维护访问外部系统（如 GitHub、Jira、飞书）的安全凭证，支持个人/组织共享</p>
             </div>
+            {canCompare && <button type="button" className="btn-ghost" disabled={checking || loading} onClick={checkDuplicates}>
+              <IconKey size={15} />{checking ? '正在检测…' : report ? '重新检测' : '检测重复凭证'}
+            </button>}
           </div>
+          {canCompare && checkError && <p role="alert">{checkError}</p>}
+          {canCompare && report && (
+            <section aria-label="凭证重复检测结果" style={{ margin: '0 1rem 1rem', padding: '1rem', border: '1px solid var(--border-subtle)', borderRadius: 8 }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
+                <strong role="status">
+                  已比对 {report.checked} 条个人凭证 · {report.groups.filter(g => g.owner_ids.length > 1).length} 组多人共用 · {report.groups.filter(g => g.owner_ids.length === 1).length} 组个人重复
+                </strong>
+                <button type="button" className="btn-ghost" onClick={() => setReport(null)}>收起结果</button>
+              </div>
+              <p style={{ fontSize: '0.84rem', color: 'var(--text-secondary)', margin: '6px 0' }}>
+                按提供方比对启用且未过期的个人凭证。仅完整密钥相同才归为一组，检测不会向外部服务发起请求。
+              </p>
+              {report.unavailable > 0 && <p role="alert">另有 {report.unavailable} 条凭证无法比对，未计入结果。</p>}
+              {report.groups.map((group, i) => (
+                <div key={group.credential_ids[0]} style={{ padding: '10px 0', borderTop: '1px solid var(--border-subtle)', display: 'flex', alignItems: 'baseline', flexWrap: 'wrap', gap: 10 }}>
+                  <span className="badge badge-info">第 {i + 1} 组 · {group.provider.toUpperCase()}</span>
+                  <strong>{group.owner_ids.length > 1 ? `${group.owner_ids.length} 人共用` : '个人重复'} · {group.credential_ids.length} 条凭证</strong>
+                  <span style={{ overflowWrap: 'anywhere' }}>{group.owner_ids.map(id => userMap[id] || `用户 ${id.slice(0, 8)}…`).join('、')}</span>
+                </div>
+              ))}
+            </section>
+          )}
 
           <div className="table-wrapper">
             <table className="table">
@@ -616,6 +690,7 @@ export function McpServersPage() {
                       <span className="mono" style={{ fontSize: '0.8rem', color: '#047857', background: '#ecfdf5', borderColor: '#a7f3d0' }}>
                         🔒 {c.masked_value || '***'}
                       </span>
+                      {duplicateIndex.has(c.id) && <div style={{ marginTop: 4 }}><span className="badge badge-info">重复 · 第 {duplicateIndex.get(c.id)} 组</span></div>}
                     </td>
                     <td style={{ textAlign: 'center' }}>
                       <span className="badge badge-neutral" style={{ fontWeight: 600 }}>
@@ -627,10 +702,10 @@ export function McpServersPage() {
                     </td>
                     <td style={{ textAlign: 'right' }}>
                       <div style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'flex-end', gap: 6 }}>
-                        <button type="button" className="btn-ghost btn-sm" onClick={() => openEditCred(c)}>
+                        {canChangeCredential('workflow.write', c) && <button type="button" className="btn-ghost btn-sm" onClick={() => openEditCred(c)}>
                           编辑
-                        </button>
-                        <button
+                        </button>}
+                        {canChangeCredential('workflow.delete', c) && <button
                           type="button"
                           className="btn-ghost btn-sm"
                           style={{ color: '#dc2626', borderColor: '#fecaca' }}
@@ -638,7 +713,7 @@ export function McpServersPage() {
                           title="销毁此凭证"
                         >
                           <IconTrash size={14} />
-                        </button>
+                        </button>}
                       </div>
                     </td>
                   </tr>
@@ -676,6 +751,8 @@ export function McpServersPage() {
             </div>
             <form onSubmit={handleSaveServer}>
               <div className="modal-body">
+                <p>新建服务需要 mcp.create，编辑和删除需要 mcp.manage。对该服务有管理权限的用户可以访问和导出，其他用户按下方角色授权。</p>
+                <fieldset disabled={editingServer?.server_type === 'builtin'} style={{ border: 0, padding: 0, margin: 0 }}>
                 <div className="modal-form-group">
                   <label>
                     <span>服务标识名 (Name) <span className="req-star">*</span></span>
@@ -748,25 +825,12 @@ export function McpServersPage() {
                   />
                   <div className="form-hint">JSON 键值对格式，在与外部 MCP 服务握手连接时由网关自动携带</div>
                 </div>
-                <div className="modal-form-group">
-                  <label htmlFor="mcp-export-credential">导出使用的身份凭证</label>
-                  <select id="mcp-export-credential" value={serverExportCredential}
-                    onChange={event => setServerExportCredential(event.target.value)}>
-                    <option value="auto">自动使用本人已绑定的唯一凭证</option>
-                    <option value="none">仅使用服务配置中的请求头 / 环境变量</option>
-                    {credentials.filter(credential => credential.owner_type === 'USER'
-                      ? credential.owner_id === getUser()?.id
-                      : credential.created_by === getUser()?.id).map(credential => (
-                      <option key={credential.id} value={credential.id}>{credential.credential_name}</option>
-                    ))}
-                    {!['auto', 'none'].includes(serverExportCredential) && !credentials.some(credential =>
-                      credential.id === serverExportCredential && (credential.owner_type === 'USER'
-                        ? credential.owner_id === getUser()?.id : credential.created_by === getUser()?.id)) && (
-                      <option value={serverExportCredential}>当前凭证不可用，请重新选择</option>
-                    )}
-                  </select>
-                  <div className="form-hint">仅用于外部导出，凭证会写入下载文件。多个绑定身份时请明确选择；第三方服务的访问权限由该凭证决定。</div>
-                </div>
+
+                </fieldset>
+                <McpRoleSelector title="可访问角色" roles={roles} value={serverAccess} onChange={setServerAccess} />
+                <McpRoleSelector title="可导出角色" roles={roles} value={serverExport} onChange={setServerExport} />
+                <p className="form-hint">导出需同时具备访问权限。收回内置 MCP 的访问或导出授权后，已导出的凭证也无法继续调用。第三方 Key 需在对应服务中吊销。</p>
+                {serverError && <div className="error" role="alert">{serverError}</div>}
               </div>
 
               <div className="modal-footer">
@@ -821,7 +885,7 @@ export function McpServersPage() {
                     <label>
                       <span>Provider 服务提供方 <span className="req-star">*</span></span>
                     </label>
-                    <select value={credProvider} onChange={(e) => setCredProvider(e.target.value)}>
+                    <select aria-label="服务提供方" value={credProvider} onChange={(e) => setCredProvider(e.target.value)}>
                       <option value="github">GitHub</option>
                       <option value="feishu">Feishu (飞书)</option>
                       <option value="jira">Jira</option>
@@ -833,13 +897,8 @@ export function McpServersPage() {
                     <label>
                       <span>认证方式 (Auth Type) <span className="req-star">*</span></span>
                     </label>
-                    <select value={credAuthType} onChange={(e) => setCredAuthType(e.target.value)}>
-                      <option value="pat">Personal Access Token (PAT)</option>
-                      <option value="api_key">API Key</option>
-                      <option value="bearer">Bearer Token</option>
-                      <option value="token">Token 请求头</option>
-                      <option value="oauth">OAuth 访问令牌（手动提供）</option>
-                      <option value="basic">Basic Auth</option>
+                    <select aria-label="认证方式" disabled={jiraHTTP} value={jiraHTTP ? 'pat' : credAuthType} onChange={e => setCredAuthType(e.target.value)}>
+                      {Object.entries(authTypes).map(([type, name]) => <option key={type} value={type}>{name}</option>)}
                     </select>
                   </div>
                 </div>
@@ -851,7 +910,7 @@ export function McpServersPage() {
                     <option value="env">STDIO 环境变量</option>
                   </select>
                 </div>
-                {credInjection === 'env' ? (
+                {jiraHTTP ? <div className="form-hint">{jiraHint}</div> : credInjection === 'env' ? (
                   <div className="modal-form-group">
                     <label><span>环境变量名 <span className="req-star">*</span></span></label>
                     <input value={credEnvName} onChange={(e) => setCredEnvName(e.target.value)} placeholder="例如 UNITY_MCP_TOKEN" required />
@@ -971,10 +1030,11 @@ export function McpServersPage() {
                     type="password"
                     value={credSecret}
                     onChange={(e) => setCredSecret(e.target.value)}
-                    placeholder={editingCred ? '留空保持已有加密密钥不变' : '输入 ghp_xxx 或对应 API Token 明文'}
+                    autoComplete="new-password"
+                    placeholder={editingCred ? '留空保持已有加密密钥不变' : jiraHTTP ? '输入 Jira 个人访问令牌' : '输入 ghp_xxx 或对应 API Token 明文'}
                     required={!editingCred}
                   />
-                  {credAuthType === 'basic' && credInjection === 'header' ? (
+                  {!jiraHTTP && credAuthType === 'basic' && credInjection === 'header' ? (
                     <div className="form-hint">填写 用户名:密码，平台会自动进行 Base64 编码。</div>
                   ) : null}
                   <div className="form-hint" style={{ color: '#059669', display: 'flex', alignItems: 'center', gap: 4 }}>

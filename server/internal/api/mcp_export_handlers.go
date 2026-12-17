@@ -7,7 +7,6 @@ import (
 	"net/url"
 	"sort"
 	"strings"
-	"time"
 
 	"github.com/ai-employee-platform/server/internal/auth"
 	"github.com/ai-employee-platform/server/internal/mcp"
@@ -16,7 +15,8 @@ import (
 
 func (d Deps) handleExportMCPServers(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
 	w.Header().Set("Cache-Control", "no-store")
-	if !d.scopeAll(r, sess, "workflow.read") {
+	personal := r.URL.Path == "/api/me/mcp-export"
+	if !personal && !d.scopeAll(r, sess, "workflow.read") {
 		writeErr(w, http.StatusForbidden, "导出全部 MCP 需要全局读取权限")
 		return
 	}
@@ -25,10 +25,13 @@ func (d Deps) handleExportMCPServers(w http.ResponseWriter, r *http.Request, ses
 		return
 	}
 	var in struct {
-		Format         string `json:"format"`
-		Scope          string `json:"scope"`
-		CollectorScope string `json:"collector_scope"`
+		NeverExpires   bool                  `json:"never_expires"`
+		Format         string                `json:"format"`
+		Scope          string                `json:"scope"`
+		CollectorScope string                `json:"collector_scope"`
+		Servers        []mcp.ExportSelection `json:"servers"`
 	}
+	r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
 	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 		writeErr(w, http.StatusBadRequest, "无效 JSON 数据")
 		return
@@ -51,7 +54,13 @@ func (d Deps) handleExportMCPServers(w http.ResponseWriter, r *http.Request, ses
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	config, _, warnings, err := d.MCP.PrepareExport(r.Context(), sess.UserID, builtinURL, in.Format)
+	var config *mcp.ClientConfig
+	var warnings []string
+	if personal {
+		config, _, warnings, err = d.MCP.PreparePersonalExport(r.Context(), sess.UserID, builtinURL, in.Format, in.Servers)
+	} else {
+		config, _, warnings, err = d.MCP.PrepareExport(r.Context(), sess.UserID, builtinURL, in.Format)
+	}
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
@@ -75,7 +84,7 @@ func (d Deps) handleExportMCPServers(w http.ResponseWriter, r *http.Request, ses
 			}
 		}
 		issued, err := d.MCPAuth.IssueFor(r.Context(), entry.BuiltinService, mcpauth.SubjectExternalUser, sess.UserID,
-			scope, "MCP 导出 ("+in.Format+")", sess.UserID, 90*24*time.Hour)
+			scope, "MCP 导出 ("+in.Format+")", sess.UserID, externalMCPLifetime(in.NeverExpires))
 		if err != nil {
 			revoke()
 			writeErr(w, http.StatusInternalServerError, "签发外部 MCP 授权失败")
@@ -99,7 +108,7 @@ func (d Deps) handleExportMCPServers(w http.ResponseWriter, r *http.Request, ses
 	}
 	d.auditUser(r, sess, "mcp.export", map[string]string{
 		"token_id": tokenID, "format": in.Format, "scope": in.Scope,
-		"server_count": fmt.Sprint(len(config.MCPServers)),
+		"server_count": fmt.Sprint(len(config.MCPServers)), "never_expires": fmt.Sprint(in.NeverExpires),
 	})
 	writeJSON(w, http.StatusOK, map[string]any{
 		"filename": filename, "content": content, "server_count": len(config.MCPServers),

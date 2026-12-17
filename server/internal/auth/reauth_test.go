@@ -96,3 +96,35 @@ func TestScopedUserPermissionsDoNotRequireAdministratorMFA(t *testing.T) {
 		}
 	}
 }
+
+func TestMCPCreationDoesNotTurnOrdinaryUsersIntoAdministrators(t *testing.T) {
+	ctx := context.Background()
+	users := auth.NewMemoryUserStore()
+	s := auth.NewService(users, auth.NewMemorySessionStore(), audit.NewMemory())
+	s.EnforceAdminMFA = true
+	for _, scope := range []string{"OWN", "ASSIGNED", "ALL"} {
+		role := "MCP_CREATOR_" + scope
+		if err := users.CreateRole(ctx, role, "", []auth.PermissionGrant{{Code: "mcp.create", Scope: scope}}); err != nil {
+			t.Fatal(err)
+		}
+		if s.RequiresMFA(ctx, []string{role}) {
+			t.Errorf("self-owned MCP creation with %s scope requires admin MFA", scope)
+		}
+		if err := users.SetRolePermissionScope(ctx, "USER", "mcp.create", scope); err != nil {
+			t.Fatal(err)
+		}
+		if s.RequiresMFA(ctx, []string{"USER"}) {
+			t.Errorf("ordinary USER with mcp.create %s requires admin MFA", scope)
+		}
+	}
+	// Exempting this one capability must not skip other management grants.
+	for _, code := range []string{"role.update", "workflow.write", "secret.write", "*"} {
+		role := "MCP_AND_" + strings.ToUpper(code)
+		if err := users.CreateRole(ctx, role, "", []auth.PermissionGrant{{Code: "mcp.create", Scope: "ALL"}, {Code: code, Scope: "ALL"}}); err != nil {
+			t.Fatal(err)
+		}
+		if !s.RequiresMFA(ctx, []string{role}) {
+			t.Errorf("%s bypassed administrator MFA", code)
+		}
+	}
+}

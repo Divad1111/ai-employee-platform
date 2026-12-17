@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/ai-employee-platform/server/internal/feishu"
 	"github.com/ai-employee-platform/server/internal/mcpserver"
 )
 
@@ -68,18 +69,22 @@ func (s *Service) executeFeishu(ctx context.Context, c *mcpserver.Caller, name s
 			return nil, errors.New("请指定收件人 open_id 或 chat_id")
 		}
 		msgType := "text"
-		content := map[string]any{"text": text(a, "text")}
+		var content any = map[string]any{"text": text(a, "text")}
 		if name == "send_feishu_card" {
 			msgType = "interactive"
-			elements := []any{map[string]any{"tag": "markdown", "content": text(a, "content")}}
+			card := feishu.NewMarkdownCard(text(a, "title"), feishu.CardTemplateBlue, text(a, "content"), "")
 			if target := text(a, "button_url"); target != "" {
 				u, err := url.Parse(target)
-				if err != nil || (u.Scheme != "https" && u.Scheme != "http") {
+				if err != nil || u.Hostname() == "" || (u.Scheme != "https" && u.Scheme != "http") {
 					return nil, errors.New("按钮链接需为 HTTP(S)")
 				}
-				elements = append(elements, map[string]any{"tag": "action", "actions": []any{map[string]any{"tag": "button", "text": map[string]any{"tag": "plain_text", "content": valueOr(text(a, "button_text"), "打开")}, "url": target, "type": "primary"}}})
+				card.Add(feishu.CardElement{
+					"tag": "button", "type": "primary_filled", "width": "fill",
+					"text":      feishu.CardTitle{Tag: "plain_text", Content: valueOr(text(a, "button_text"), "打开")},
+					"behaviors": []feishu.CardElement{{"type": "open_url", "default_url": target}},
+				})
 			}
-			content = map[string]any{"config": map[string]bool{"wide_screen_mode": true}, "header": map[string]any{"title": map[string]string{"tag": "plain_text", "content": text(a, "title")}}, "elements": elements}
+			content = card
 		}
 		if name == "send_feishu_image" || name == "send_feishu_file" {
 			uploaded, err := s.uploadMedia(ctx, owner, identity, name, a)

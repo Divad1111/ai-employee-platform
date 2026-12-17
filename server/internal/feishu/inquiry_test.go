@@ -33,7 +33,7 @@ func TestInquiryInputForm(t *testing.T) {
 			t.Fatal(form)
 		}
 	}
-	if card := feishu.BuildInquiryCard("job", "employee", "permission", "允许执行？", nil, false); card.Body != nil {
+	if card := feishu.BuildInquiryCard("job", "employee", "permission", "允许执行？", nil, false); card.Schema != "2.0" || strings.Contains(card.MustJSON(), `"tag":"input"`) {
 		t.Fatal("permission prompt gained text input")
 	}
 }
@@ -55,37 +55,28 @@ func TestBuildInquiryCardStructure(t *testing.T) {
 		t.Fatalf("卡片未能序列化为合法的飞书 Card JSON: %s", cardJSON)
 	}
 
-	if card.Header == nil || card.Header.Title.Content != "🔔 AI 员工决策/安全请示" {
-		t.Errorf("卡片标题错误: %+v", card.Header)
+	if card.Header == nil || !strings.Contains(card.Header.Title.Content, "测试工程师小李") || card.Schema != "2.0" || card.Elements != nil {
+		t.Fatal(cardJSON)
 	}
-
-	// 验证包含操作按钮
-	hasAction := false
-	for _, el := range card.Elements {
-		if el["tag"] == "action" {
-			hasAction = true
-			actions, ok := el["actions"].([]map[string]interface{})
-			if !ok || len(actions) != 3 {
-				t.Fatalf("actions 格式或数量错误: %+v", el["actions"])
-			}
-			// 校验按钮属性
-			btnAllow := actions[0]
-			if btnAllow["type"] != "primary" {
-				t.Errorf("允许按钮期望 primary 类型，实际: %v", btnAllow["type"])
-			}
-			valAllow, _ := btnAllow["value"].(map[string]interface{})
-			if valAllow["action"] != "resolve_inquiry" || valAllow["inquiry_id"] != "INQ-999" || valAllow["option_id"] != "opt-allow" {
-				t.Errorf("允许按钮 value 数据错误: %+v", valAllow)
-			}
-
-			btnDeny := actions[1]
-			if btnDeny["type"] != "danger" {
-				t.Errorf("拒绝按钮期望 danger 类型，实际: %v", btnDeny["type"])
-			}
+	var buttons []feishu.CardElement
+	for _, el := range card.Body.Elements {
+		if el["tag"] == "button" {
+			buttons = append(buttons, el)
 		}
 	}
-	if !hasAction {
-		t.Fatal("卡片中未找到 tag=action 的交互组件")
+	if len(buttons) != len(options) || buttons[0]["type"] != "primary" || buttons[1]["type"] != "danger" {
+		t.Fatalf("选项和按钮不匹配: %s", cardJSON)
+	}
+	for i, button := range buttons {
+		actions := button["behaviors"].([]feishu.CardElement)
+		value := actions[0]["value"].(feishu.CardElement)
+		if actions[0]["type"] != "callback" || value["action"] != "resolve_inquiry" || value["inquiry_id"] != "INQ-999" ||
+			value["job_id"] != "JOB-999" || value["option_id"] != options[i].OptionID || value["option_name"] != options[i].Name {
+			t.Fatal(button)
+		}
+	}
+	if strings.Contains(cardJSON, `"tag":"form"`) || strings.Contains(cardJSON, `"tag":"input"`) {
+		t.Fatal("permission card allows free text")
 	}
 
 	// 测试回执卡片
@@ -151,7 +142,7 @@ func TestHandleMessageWithInquiryHandler(t *testing.T) {
 	// 验证没有发送 "请@对应员工执行" 警告卡片
 	if len(memSender.Sent) > 0 {
 		for _, s := range memSender.Sent {
-			if strings.Contains(s.Content, "请@对应员工执行") {
+			if strings.Contains(s.Content, "请选择执行员工") || strings.Contains(s.Content, "@对应员工") {
 				t.Fatalf("请示回复被错误回复了未识别员工卡片: %s", s.Content)
 			}
 		}

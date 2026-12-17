@@ -146,21 +146,72 @@ func (s *memoryStore) Release(_ context.Context, k, h string) error {
 	return nil
 }
 
+func terminalHistory(kind, status string) bool {
+	return status == "failed" || status == "cancelled" || kind == "delivery" && status == "sent" || kind == "run" && status == "success"
+}
+
 func (s *memoryStore) Prune(_ context.Context, now time.Time) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	pending := map[string]bool{}
+	for _, r := range s.records {
+		if r.Kind != "delivery" {
+			continue
+		}
+		var d Delivery
+		if json.Unmarshal(r.Body, &d) == nil && d.Linked && (d.Status == "pending" || d.Status == "retry") {
+			for _, event := range d.Events {
+				pending[key(r.Owner, "event", event.ID)] = true
+			}
+		}
+	}
 	for k, r := range s.records {
 		age := now.Sub(r.Updated)
 		remove := (r.Kind == "state" || r.Kind == "confirmation") && age > time.Hour
-		if (r.Kind == "event" || r.Kind == "run" || r.Kind == "call") && age > 90*24*time.Hour {
-			remove = true
-		}
-		if r.Kind == "delivery" && age > 90*24*time.Hour {
-			var d Delivery
-			_ = json.Unmarshal(r.Body, &d)
-			remove = d.Status == "sent" || d.Status == "cancelled"
+		if age > 30*24*time.Hour {
+			switch r.Kind {
+			case "event":
+				remove = !pending[k]
+			case "match", "call", "job_notice", "source_run":
+				remove = true
+			case "run", "delivery":
+				var v struct {
+					Status string `json:"status"`
+				}
+				if json.Unmarshal(r.Body, &v) == nil {
+					remove = terminalHistory(r.Kind, v.Status)
+				}
+			}
 		}
 		if remove {
+			delete(s.records, k)
+		}
+	}
+	// A subscriber may be paused on an older version. Keep it until
+	// that subscriber advances or is deleted.
+	keep := map[string]bool{}
+	for k, r := range s.records {
+		switch r.Kind {
+		case "snapshot":
+			var snap struct {
+				Shared *snapshotRef `json:"shared"`
+			}
+			if json.Unmarshal(r.Body, &snap) == nil && snap.Shared != nil {
+				keep[snap.Shared.Scope+":"+snap.Shared.Revision] = true
+			}
+		case sourceHeadKind:
+			if now.Sub(r.Updated) > 24*time.Hour {
+				delete(s.records, k)
+				continue
+			}
+			var head sourceHead
+			if json.Unmarshal(r.Body, &head) == nil {
+				keep[r.ID+":"+head.Revision] = true
+			}
+		}
+	}
+	for k, r := range s.records {
+		if r.Kind == sourceDataKind && !keep[r.ID] && now.Sub(r.Updated) > 24*time.Hour {
 			delete(s.records, k)
 		}
 	}
@@ -184,7 +235,18 @@ func (s *pgStore) Get(ctx context.Context, owner, kind, id string) (json.RawMess
 	return b, err
 }
 func (s *pgStore) List(ctx context.Context, owner, kind string) ([]Record, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT owner_id,kind,id,body,updated_at FROM collector_records WHERE kind=$2 AND ($1='*' OR owner_id=$1) ORDER BY updated_at DESC`, owner, kind)
+	return s.query(ctx, owner, kind, false, false)
+}
+func (s *pgStore) query(ctx context.Context, owner, kind string, recent, pending bool) ([]Record, error) {
+	query := `SELECT owner_id,kind,id,body,updated_at FROM collector_records WHERE kind=$2 AND ($1='*' OR owner_id=$1)`
+	if pending {
+		query += ` AND body->>'status' IN ('pending','retry')`
+	}
+	query += " ORDER BY updated_at DESC"
+	if recent {
+		query += " LIMIT 500"
+	}
+	rows, err := s.db.QueryContext(ctx, query, owner, kind)
 	if err != nil {
 		return nil, err
 	}
@@ -241,10 +303,32 @@ func (s *pgStore) Release(ctx context.Context, k, h string) error {
 func (s *pgStore) Prune(ctx context.Context, now time.Time) error {
 	_, err := s.db.ExecContext(ctx, `DELETE FROM collector_records WHERE
 		(kind IN ('state','confirmation') AND updated_at < $1) OR
-		(kind IN ('event','run','call') AND updated_at < $2) OR
-		(kind='delivery' AND body->>'status' IN ('sent','cancelled') AND updated_at < $2)`,
-		now.Add(-time.Hour), now.AddDate(0, 0, -90))
+		(kind IN ('match','call','job_notice','source_run') AND updated_at < $2) OR
+        (kind='event' AND updated_at < $2 AND (owner_id,id) NOT IN (
+           SELECT d.owner_id, ref->>'id' FROM collector_records d
+           CROSS JOIN LATERAL jsonb_array_elements(d.body->'events') ref
+           WHERE d.kind='delivery' AND d.body->>'linked'='true' AND d.body->>'status' IN ('pending','retry') AND ref->>'id' IS NOT NULL
+        )) OR
+		(kind='run' AND updated_at < $2 AND body->>'status' IN ('success','failed','cancelled')) OR
+        (kind='delivery' AND body->>'status' IN ('sent','cancelled','failed') AND updated_at < $2)`,
+		now.Add(-time.Hour), now.AddDate(0, 0, -30))
 	if err != nil {
+		return err
+	}
+	// Drop expired heads before collecting immutable versions. The grace
+	// period also protects an in-flight publisher/subscriber.
+	cutoff := now.Add(-24 * time.Hour)
+	if _, err = s.db.ExecContext(ctx, `DELETE FROM collector_records WHERE owner_id='' AND kind='source_head' AND updated_at<$1`, cutoff); err != nil {
+		return err
+	}
+	if _, err = s.db.ExecContext(ctx, `WITH live AS (
+ SELECT id || ':' || (body->>'revision') AS id FROM collector_records WHERE owner_id='' AND kind='source_head'
+ UNION ALL
+ SELECT (body->'shared'->>'scope') || ':' || (body->'shared'->>'revision')
+ FROM collector_records WHERE kind='snapshot' AND body ? 'shared'
+ )
+ DELETE FROM collector_records d WHERE d.owner_id='' AND d.kind='source_data' AND d.updated_at<$1
+ AND NOT EXISTS (SELECT FROM live WHERE live.id=d.id)`, cutoff); err != nil {
 		return err
 	}
 	_, err = s.db.ExecContext(ctx, `DELETE FROM collector_leases WHERE expires_at < $1`, now)

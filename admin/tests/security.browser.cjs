@@ -66,17 +66,32 @@ const { csp } = require('./browserSecurity.cjs')
     const context = await browser.newContext()
     const page = await context.newPage()
     const base = `http://127.0.0.1:${server.address().port}`
+    const login = async () => {
+      await page.getByPlaceholder('请输入管理员账号').fill('test')
+      await page.getByPlaceholder('请输入管理员密码').fill('test-password')
+      await page.getByRole('button', { name: '立即登录', exact: true }).click()
+      await page.getByRole('button', { name: '退出登录', exact: true }).waitFor()
+    }
     await page.goto(base + '/login')
-    await page.getByPlaceholder('请输入管理员账号').fill('test')
-    await page.getByPlaceholder('请输入管理员密码').fill('test-password')
-    await page.getByRole('button', { name: '立即登录', exact: true }).click()
-    await page.getByRole('button', { name: '退出登录', exact: true }).waitFor()
+    await login()
     const cookies = await context.cookies()
     assert.equal(cookies.find(cookie => cookie.name === 'aie_session').httpOnly, true)
     assert.equal(await page.evaluate(() => document.cookie.includes('aie_session')), false)
     assert.equal(await page.evaluate(() => JSON.stringify(localStorage).includes('synthetic-http-only-cookie')), false)
     await page.reload()
     await page.getByRole('button', { name: '退出登录', exact: true }).waitFor()
+    // 服务端会话过期时，浏览器仍保留 Cookie 和登录标记。
+    for (const refresh of [
+      () => page.reload(),
+      () => page.getByRole('button', { name: '立即刷新', exact: true }).click(),
+    ]) {
+      loggedIn = false
+      await refresh()
+      await page.waitForURL(base + '/login', { timeout: 5000 })
+      await page.getByRole('button', { name: '立即登录', exact: true }).waitFor()
+      assert.equal(await page.evaluate(() => localStorage.getItem('aie_browser_session')), null)
+      await login()
+    }
     await page.goto(base + '/mcp-servers/workflow-mcp')
     const upload = async () => {
       const response = page.waitForResponse(res => res.url() === base + '/api/workflow-mcp/import' && res.request().method() === 'POST')
@@ -98,6 +113,6 @@ const { csp } = require('./browserSecurity.cjs')
     await page.getByRole('button', { name: '退出登录', exact: true }).click()
     await page.getByRole('button', { name: '立即登录', exact: true }).waitFor()
     assert.equal((await context.cookies()).some(cookie => cookie.name === 'aie_session'), false)
-    console.log('PASS: cookie login, reload, multipart ZIP import with browser header, repeat import, no JS token access, logout, and enforced CSP')
+    console.log('PASS: cookie login, valid and expired session reload, re-login, multipart ZIP import with browser header, repeat import, no JS token access, logout, and enforced CSP')
   } finally { await browser?.close(); await new Promise(resolve => server.close(resolve)) }
 })().catch(error => { console.error(error); process.exitCode = 1 })

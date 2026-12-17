@@ -26,7 +26,8 @@ type UserRow = {
 type RoleItem = { name: string; description: string }
 
 export function UsersPage() {
-  const { canAll } = usePerm()
+  const { user, roles: myRoles, canAll } = usePerm()
+  const canManageTarget = (u: UserRow) => u.id !== user?.id && (!u.roles?.includes('SUPER_ADMIN') || myRoles.includes('SUPER_ADMIN'))
   const canCreate = canAll('user.create')
   const canDisable = canAll('user.disable')
   const canDelete = canAll('user.delete')
@@ -44,15 +45,7 @@ export function UsersPage() {
   const [deleting, setDeleting] = useState(false)
 
   const roleOptions: SearchOption[] = useMemo(() => {
-    const fallback: RoleItem[] = [
-      { name: 'USER', description: '普通用户' },
-      { name: 'VIEWER', description: '只读' },
-      { name: 'OPERATOR', description: '操作员' },
-      { name: 'ADMIN', description: '管理员' },
-    ]
-
-    const src = roles.length > 0 ? roles : fallback
-    return src
+    return roles
       .filter((r) => r.name !== 'SUPER_ADMIN')
       .map((r) => ({
         value: r.name,
@@ -84,7 +77,7 @@ export function UsersPage() {
     try {
       const [u, r] = await Promise.all([
         apiGet<{ items: UserRow[] }>('/users'),
-        apiGet<{ items: RoleItem[] }>('/roles'),
+        canCreate ? apiGet<{ items: RoleItem[] }>('/me/role-options?assignable=true').catch(() => ({ items: [] })) : Promise.resolve({ items: [] }),
       ])
       setItems(u.items || [])
       setRoles(r.items || [])
@@ -97,12 +90,13 @@ export function UsersPage() {
 
   useEffect(() => {
     void load()
-  }, [])
+  }, [canCreate])
 
   const onCreate = async (e: FormEvent) => {
     e.preventDefault()
     setErr('')
-    const targetRole = (role || 'USER').trim() || 'USER'
+    const targetRole = role.trim()
+    if (!roleOptions.some(o => o.value === targetRole)) { setErr('请选择可分配的角色'); return }
     try {
       await apiPost('/users', {
         username: username.trim(),
@@ -200,6 +194,7 @@ export function UsersPage() {
                 required
                 style={{ width: '100%', padding: '0.5rem 0.75rem' }}
               >
+                {!roleOptions.some(o => o.value === role) && <option value="">请选择可分配的角色</option>}
                 {roleOptions.map((opt) => (
                   <option key={opt.value} value={opt.value}>
                     {opt.label} ({opt.value})
@@ -207,7 +202,7 @@ export function UsersPage() {
                 ))}
               </select>
               <p className="muted" style={{ margin: '0.25rem 0 0', fontSize: '0.78rem' }}>
-                默认：普通用户（全量基础权限，作用域为仅本人）。可在创建后详情页随时调整。
+                默认选择普通用户。分配的权限不能超出你本人的授权范围。
               </p>
             </label>
             <div className="form-actions">
@@ -280,7 +275,7 @@ export function UsersPage() {
                   <td className="col-actions">
                     <div className="table-actions">
                       <Link to={`/users/${u.id}`} className="btn-ghost btn-sm">详情</Link>
-                      {canDisable ? (
+                      {canDisable && canManageTarget(u) ? (
                       <button
                         type="button"
                         className={u.status === 'disabled' ? 'btn-success btn-sm' : 'btn-warn btn-sm'}
@@ -289,7 +284,7 @@ export function UsersPage() {
                         {u.status === 'disabled' ? '启用' : '禁用'}
                       </button>
                       ) : null}
-                      {canDelete ? (
+                      {canDelete && canManageTarget(u) ? (
                       <button
                         type="button"
                         className="btn-danger btn-sm"

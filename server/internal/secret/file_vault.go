@@ -64,10 +64,12 @@ func (v *FileVault) load() error {
 		if len(e.Blob) < nonceSize {
 			return fmt.Errorf("Secret Vault 密文损坏")
 		}
-		if _, err := v.inner.gcm.Open(nil, e.Blob[:nonceSize], e.Blob[nonceSize:], nil); err != nil {
+		plain, err := v.inner.gcm.Open(nil, e.Blob[:nonceSize], e.Blob[nonceSize:], nil)
+		if err != nil {
 			return fmt.Errorf("Secret Vault 主密钥不匹配，请先执行密钥迁移")
 		}
-		v.inner.byID[id] = entry{Name: e.Name, Blob: e.Blob}
+		v.inner.byID[id] = entry{Name: e.Name, Blob: e.Blob, tag: v.inner.comparisonTag(plain)}
+		clear(plain)
 	}
 	return nil
 }

@@ -20,19 +20,23 @@ import (
 )
 
 type Service struct {
-	Store        Store
-	Secrets      *secret.Manager
-	HTTP         *http.Client
-	FeishuURL    string
-	OAuthURL     string
-	AuthorizeURL string
-	PlatformApp  func() (string, string, error)
-	UserActive   func(context.Context, string) bool
-	Audit        func(context.Context, string, string, string)
+	PublicSources     bool
+	JiraWebhookSecret string
+	appTokens         appTokenCache
+	Store             Store
+	Secrets           *secret.Manager
+	HTTP              *http.Client
+	FeishuURL         string
+	OAuthURL          string
+	AuthorizeURL      string
+	PlatformApp       func() (string, string, error)
+	UserActive        func(context.Context, string) bool
+	UserIDByUsername  func(context.Context, string) (string, error)
+	Audit             func(context.Context, string, string, string)
 }
 
 func NewService(st Store, secrets *secret.Manager) *Service {
-	return &Service{Store: st, Secrets: secrets,
+	return &Service{Store: st, Secrets: secrets, PublicSources: true,
 		HTTP:         safeHTTPClient(),
 		FeishuURL:    "https://open.feishu.cn",
 		OAuthURL:     "https://open.feishu.cn/open-apis/authen/v2/oauth/token",
@@ -91,6 +95,10 @@ func (s *Service) credentials(ctx context.Context, p Profile) (Credentials, erro
 	return c, err
 }
 func (s *Service) saveProfile(ctx context.Context, p Profile, c *Credentials) error {
+	// Legacy imports and clients can still submit a stale Basic preference.
+	if p.JiraAuth == "basic" {
+		p.JiraAuth = "bearer"
+	}
 	if c != nil {
 		if s.Secrets == nil {
 			return errors.New("凭证保管服务不可用")
@@ -135,12 +143,24 @@ func (s *Service) ProfileStatus(ctx context.Context, owner string) (map[string]a
 	out["has_refresh_token"] = c.RefreshToken != ""
 	out["has_webhook_secret"] = c.WebhookSecret != ""
 	out["identity"] = "user"
+	grants, _ := s.Store.List(ctx, owner, "app_read_grant")
+	allowed := 0
+	for _, g := range grants {
+		if s.appTargetReadable(ctx, owner, g.ID) {
+			allowed++
+		}
+	}
+	out["app_read_targets"] = allowed
 	out["authorized"] = c.AccessToken != "" && p.FeishuOpenID != ""
 	out["needs_reauthorization"] = c.AccessToken == "" || p.ExpiresAt == nil || time.Now().After(*p.ExpiresAt) && (c.RefreshToken == "" || p.RefreshExpiresAt != nil && time.Now().After(*p.RefreshExpiresAt))
 	out["capabilities"] = capabilityStatus(p, c)
 	if s.PlatformApp != nil {
 		id, _, e := s.PlatformApp()
 		out["platform_app_available"] = e == nil && id != ""
+		out["platform_app_id"] = id
+		if p.OAuthAppID != "" && p.OAuthAppID != id || p.FeishuAppID != "" {
+			out["needs_reauthorization"] = true
+		}
 	}
 	return out, nil
 }
@@ -163,6 +183,10 @@ func (s *Service) UpdateProfile(ctx context.Context, owner string, in ProfileInp
 		return err
 	}
 	p := in.Profile
+	p.OAuthAppID = old.OAuthAppID
+	if s.PlatformApp != nil && (p.FeishuAppID != "" || in.Credentials.AppSecret != "") {
+		return errors.New("个人授权统一使用飞书应用协同中的应用，无需填写个人 App ID 或 App Secret")
+	}
 	p.UserID, p.SecretRef = owner, old.SecretRef
 	p.FeishuOpenID, p.FeishuName, p.ExpiresAt, p.RefreshExpiresAt = old.FeishuOpenID, old.FeishuName, old.ExpiresAt, old.RefreshExpiresAt
 	p.GrantedScopes, p.GrantID = old.GrantedScopes, old.GrantID
@@ -187,14 +211,15 @@ func (s *Service) UpdateProfile(ctx context.Context, owner string, in ProfileInp
 			return errors.New("飞书项目地址必须为 project.feishu.cn 或 project.larksuite.com")
 		}
 	}
-	if p.JiraAuth != "" && p.JiraAuth != "basic" && p.JiraAuth != "pat" {
-		return errors.New("Jira 认证方式应为 pat 或 basic")
+	if p.JiraAuth != "" && p.JiraAuth != "bearer" && p.JiraAuth != "pat" && p.JiraAuth != "basic" {
+		return errors.New("Jira 认证方式应为 bearer 或 pat")
 	}
 	if len(p.Aliases) > 50 || len(p.Scopes) > 8000 {
 		return errors.New("配置过长")
 	}
 	// Changing the app invalidates the old user grant; never refresh under another app.
 	if p.FeishuAppID != old.FeishuAppID {
+		p.OAuthAppID = ""
 		c.AppSecret, c.AccessToken, c.RefreshToken = "", "", ""
 		p.FeishuOpenID, p.FeishuName, p.ExpiresAt, p.RefreshExpiresAt = "", "", nil, nil
 		p.GrantedScopes, p.GrantID = "", randomID()
@@ -235,6 +260,7 @@ func (s *Service) UpdateProfile(ctx context.Context, owner string, in ProfileInp
 		case "app_secret":
 			c.AppSecret = ""
 		case "feishu":
+			p.OAuthAppID = ""
 			c.AccessToken, c.RefreshToken = "", ""
 			p.FeishuOpenID, p.FeishuName, p.ExpiresAt, p.RefreshExpiresAt = "", "", nil, nil
 			p.GrantedScopes, p.GrantID = "", randomID()
@@ -257,7 +283,8 @@ func (s *Service) UpdateProfile(ctx context.Context, owner string, in ProfileInp
 		c.AccessToken, c.RefreshToken = in.Credentials.AccessToken, in.Credentials.RefreshToken
 		p.FeishuOpenID, p.FeishuName = text(data, "open_id"), text(data, "name")
 		p.ExpiresAt, p.RefreshExpiresAt = in.Profile.ExpiresAt, in.Profile.RefreshExpiresAt
-		// Manually imported scopes cannot be verified from user_info.
+		// A manually imported token does not prove that it came from the platform app.
+		p.OAuthAppID = ""
 		p.GrantedScopes, p.GrantID = "", randomID()
 	}
 	return s.saveProfile(ctx, p, &c)
@@ -271,7 +298,9 @@ func (s *Service) SaveTarget(ctx context.Context, owner string, t Target) (Targe
 		return t, errors.New("请填写扫描目标名称")
 	}
 	switch t.Source {
-	case "jira", "sheet", "wiki", "bitable", "meego", "feishu_im":
+	case "jira":
+		return t, ErrJiraPolling
+	case "sheet", "wiki", "bitable", "meego", "feishu_im":
 	default:
 		return t, errors.New("不支持的来源")
 	}
@@ -314,7 +343,11 @@ func (s *Service) SaveTarget(ctx context.Context, owner string, t Target) (Targe
 		return t, err
 	}
 	t.OwnerID, t.Version, t.UpdatedAt = owner, old.Version+1, time.Now().UTC()
-	return t, s.Store.Commit(ctx, []Record{record(owner, "target", t.ID, t)})
+	t.SourceID = ""
+	if s.public(t) {
+		return s.saveSubscription(ctx, t)
+	}
+	return t, s.commitTargetChange(ctx, t, record(owner, "target", t.ID, t))
 }
 
 func (s *Service) SaveRule(ctx context.Context, owner string, r Rule) (Rule, error) {
@@ -358,13 +391,63 @@ func (s *Service) SaveRule(ctx context.Context, owner string, r Rule) (Rule, err
 	return r, s.Store.Commit(ctx, []Record{record(owner, "rule", r.ID, r)})
 }
 
+// Bound history at the database before decoding legacy, potentially large
+// JSON bodies. Apply the same authorization as the full internal view.
+func (s *Service) Recent(ctx context.Context, owner, kind string) ([]Record, error) {
+	if st, ok := s.Store.(*pgStore); ok {
+		switch kind {
+		case "run", "event", "match", "delivery", "call":
+			rows, e := st.query(ctx, owner, kind, true, false)
+			if e != nil {
+				return nil, e
+			}
+			return s.visibleRecords(ctx, owner, kind, rows), nil
+		}
+	}
+	return s.List(ctx, owner, kind)
+}
+
 func (s *Service) List(ctx context.Context, owner, kind string) ([]Record, error) {
 	switch kind {
-	case "target", "rule", "run", "snapshot", "event", "delivery", "call":
+	case "target", "rule", "run", "run_status", "snapshot", "event", "match", "delivery", "call":
 	default:
 		return nil, errors.New("无效记录类型")
 	}
-	return s.Store.List(ctx, owner, kind)
+	rows, err := s.Store.List(ctx, owner, kind)
+	if err != nil {
+		return nil, err
+	}
+	if kind == "snapshot" {
+		rows, err = s.snapshotRows(ctx, owner, rows)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if kind == "target" {
+		out := rows[:0]
+		for i := range rows {
+			var t Target
+			if json.Unmarshal(rows[i].Body, &t) == nil {
+				if t.Source == "jira" {
+					continue
+				}
+				t.AppReadAllowed = s.appTargetReadable(ctx, owner, t.ID)
+				if s.public(t) {
+					spec, e := s.spec(ctx, t)
+					if e != nil {
+						return nil, e
+					}
+					t.SourceID = spec.ID
+					if src, e := load[PublicSource](ctx, s.Store, "", publicKind, spec.ID); e == nil {
+						t.IntervalMinutes, t.Cron, t.Timezone = src.IntervalMinutes, src.Cron, src.Timezone
+					}
+				}
+				out = append(out, record(owner, kind, t.ID, t))
+			}
+		}
+		rows = out
+	}
+	return s.visibleRecords(ctx, owner, kind, rows), nil
 }
 func (s *Service) Delete(ctx context.Context, owner, kind, id string) error {
 	if kind != "target" && kind != "rule" {
@@ -376,6 +459,9 @@ func (s *Service) Delete(ctx context.Context, owner, kind, id string) error {
 			return err
 		}
 		defer unlock()
+		if err := s.Store.Delete(ctx, owner, "app_read_grant", id); err != nil {
+			return err
+		}
 		if err := s.Store.Delete(ctx, owner, "snapshot", id); err != nil {
 			return err
 		}
@@ -385,6 +471,12 @@ func (s *Service) Delete(ctx context.Context, owner, kind, id string) error {
 		if err := s.Store.Delete(ctx, owner, "schedule", id); err != nil {
 			return err
 		}
+		if err := s.Store.Delete(ctx, owner, "scan_retry", id); err != nil {
+			return err
+		}
+		if err := s.Store.Delete(ctx, owner, "run_status", id); err != nil {
+			return err
+		}
 		if err := s.Store.Delete(ctx, owner, "request", id); err != nil {
 			return err
 		}
@@ -392,7 +484,7 @@ func (s *Service) Delete(ctx context.Context, owner, kind, id string) error {
 	return s.Store.Delete(ctx, owner, kind, id)
 }
 func (s *Service) Items(ctx context.Context, owner string) ([]Item, error) {
-	snaps, err := list[Snapshot](ctx, s.Store, owner, "snapshot")
+	snaps, err := visibleList[Snapshot](ctx, s, owner, "snapshot")
 	if err != nil {
 		return nil, err
 	}

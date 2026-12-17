@@ -4,7 +4,9 @@
  * - 日历：月视图带任务数圆点，年月切换
  * - Webhook：创建后密钥卡片；列表展示鉴权/限流等
  */
-import { FormEvent, Fragment, type ReactNode, useEffect, useMemo, useState } from 'react'
+import { FormEvent, type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
+import { Link } from 'react-router-dom'
+import './automations.css'
 import { apiGet } from '../api/client'
 import {
   Automation,
@@ -17,12 +19,13 @@ import {
   listRuns,
   putCalendarItems,
   rotateSecrets,
+  runAutomation,
   updateAutomation,
 } from '../api/automation'
-import { IconAlertTriangle, IconClock, IconMaximize, IconMinimize, IconPlus, IconRefresh, IconTrash } from '../components/Icons'
-import { PageFeatureGuide } from '../components/PageFeatureGuide'
+import { IconClock, IconMaximize, IconMinimize, IconPlus, IconRefresh, IconTrash, IconPlug } from '../components/Icons'
+import { ConfirmDialog } from '../components/ConfirmDialog'
 import { SearchableSelect } from '../components/SearchableSelect'
-import { getUser, setSession } from '../stores/session'
+import { usePerm } from '../stores/permissions'
 import { copyToClipboard } from '../lib/clipboard'
 import { formatDateTime, localTimeZone, timeZoneLabel, zonedYMD } from '../lib/time'
 
@@ -42,48 +45,18 @@ function FieldLabel(props: { children: ReactNode; required?: boolean }) {
   )
 }
 
-type DeleteTarget = { id: string; name: string; kind: string }
+type DeleteTarget = { id: string; name: string }
 
-/** 删除确认弹窗（替代浏览器 confirm） */
-function DeleteConfirmModal(props: {
-  target: DeleteTarget
-  busy?: boolean
-  onCancel: () => void
-  onConfirm: () => void
-}) {
-  const { target, busy, onCancel, onConfirm } = props
-  return (
-    <div className="auto-modal-backdrop" role="presentation" onClick={onCancel}>
-      <div
-        className="auto-modal-card"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="auto-del-title"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="auto-modal-head">
-          <IconAlertTriangle size={22} style={{ color: '#ef4444', flexShrink: 0 }} />
-          <h3 id="auto-del-title">确认删除{target.kind}</h3>
-        </div>
-        <p className="auto-modal-desc">
-          删除后不可恢复，关联的投递记录将一并失去引用。请确认要删除：
-        </p>
-        <div className="auto-modal-target">
-          <strong>{target.name || '（未命名）'}</strong>
-          <code className="mono">{target.id}</code>
-        </div>
-        <div className="auto-modal-actions">
-          <button type="button" className="btn-ghost" onClick={onCancel} disabled={busy}>
-            取消
-          </button>
-          <button type="button" className="btn-danger" onClick={onConfirm} disabled={busy}>
-            {busy ? '删除中…' : '确认删除'}
-          </button>
-        </div>
-      </div>
-    </div>
-  )
-}
+const tabs = [
+  { key: 'cron', hint: '按周期执行，也可手动触发', icon: <IconClock size={20} /> },
+  { key: 'calendar', hint: '按日期安排多步任务', icon: (
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
+      <rect x="3" y="5" width="18" height="16" rx="3" />
+      <path d="M7 3v4M17 3v4M3 10h18M8 15h2m4 0h2" />
+    </svg>
+  ) },
+  { key: 'webhook', hint: '接收外部请求并触发任务', icon: <IconPlug size={20} /> },
+] as const
 
 const TAB_LABEL: Record<Tab, string> = {
   cron: '定时任务',
@@ -134,11 +107,6 @@ function normalizeRunDate(raw: string | undefined | null): string {
   const d = new Date(s)
   if (Number.isNaN(d.getTime())) return s.slice(0, 10)
   return formatDate(d.getFullYear(), d.getMonth(), d.getDate())
-}
-
-function rolesCanWrite(roles: string[] | undefined): boolean {
-  const r = roles ?? []
-  return r.includes('ADMIN') || r.includes('SUPER_ADMIN')
 }
 
 function buildCronExpr(opts: {
@@ -199,133 +167,140 @@ function describeCron(cfg: Record<string, unknown>): string {
   }
 }
 
-function copyText(text: string) {
-  return copyToClipboard(text)
-}
-
 export function AutomationsPage() {
   const [tab, setTab] = useState<Tab>('cron')
-  const [items, setItems] = useState<Automation[]>([])
-  const [employees, setEmployees] = useState<Array<{ id: string; name: string }>>([])
-  const [error, setError] = useState('')
-  const [msg, setMsg] = useState('')
-  const [loading, setLoading] = useState(false)
-  const [writable, setWritable] = useState(() => rolesCanWrite(getUser()?.roles))
-
-  async function ensureMe() {
-    try {
-      const me = await apiGet<{ id: string; username: string; roles: string[] }>('/auth/me')
-      setSession({ id: me.id, username: me.username, roles: me.roles ?? [] })
-      setWritable(rolesCanWrite(me.roles))
-    } catch {
-      setWritable(rolesCanWrite(getUser()?.roles))
-    }
-  }
-
-  async function load(type?: Tab) {
-    setLoading(true)
-    setError('')
-    try {
-      const t = type ?? tab
-      const [autoData, empData] = await Promise.all([
-        listAutomations(t),
-        apiGet<{ items: Array<{ id: string; name: string }> }>('/employees').catch(() => ({ items: [] })),
-      ])
-      setItems(autoData.items ?? [])
-      setEmployees(empData.items ?? [])
-    } catch (e) {
-      setError(e instanceof Error ? e.message : '加载失败')
-    } finally {
-      setLoading(false)
-    }
-  }
-
-  useEffect(() => {
-    void ensureMe()
-  }, [])
-
-  useEffect(() => {
-    // 切 Tab 先清空，避免日历 Tab 短暂复用定时/Webhook 列表 ID
-    setItems([])
-    void load(tab)
-  }, [tab])
-
-  const empMap = useMemo(() => Object.fromEntries(employees.map((e) => [e.id, e.name])), [employees])
-
   return (
-    <div className="page">
-      <div className="page-header">
-        <div>
-          <h1>
-            <IconClock size={22} style={{ marginRight: 8, verticalAlign: -4 }} />
-            自动化任务
-          </h1>
-          <p className="muted">周期调度、日历链式任务、入站 Webhook — 触发后创建固定员工 Job，结果回传飞书与审计。</p>
-        </div>
-        <button type="button" className="btn-ghost" onClick={() => void load()} disabled={loading}>
-          <IconRefresh size={16} /> 刷新
-        </button>
-      </div>
-
-      <PageFeatureGuide
-        title="自动化任务"
-        summary="周期可自选时刻；日历按日挂链；Webhook 创建后请立即保存密钥。"
-        steps={[
-          { step: '01', title: '定时任务', desc: '选择日/周/月/年，再自选执行时刻；也可写自定义 cron。' },
-          { step: '02', title: '日历任务', desc: '月视图圆点表示有任务；点日期编辑当日链，成功后自动下一条。' },
-          { step: '03', title: 'Webhook', desc: '创建后展示 HMAC/Bearer（仅一次）；列表可见鉴权方式、限流与 Endpoint。' },
-        ]}
-      />
-
-      <div className="wf-tabs" role="tablist" aria-label="自动化任务类型">
-        {(['cron', 'calendar', 'webhook'] as const).map((k) => (
-          <button
-            key={k}
-            type="button"
-            role="tab"
-            aria-selected={tab === k}
-            className={tab === k ? 'btn-sm' : 'btn-ghost btn-sm'}
-            onClick={() => {
-              setMsg('')
-              setError('')
-              setTab(k)
-            }}
-          >
-            {TAB_LABEL[k]}
-          </button>
-        ))}
-      </div>
-
-      {error ? <div className="error">{error}</div> : null}
-      {msg ? <div className="ok-msg">{msg}</div> : null}
-      {!writable ? (
-        <div className="error" style={{ borderLeftColor: 'var(--border-subtle)', background: '#f8fafc', color: 'var(--text-secondary)' }}>
-          当前账号仅可查看。新建与修改自动化需 ADMIN 权限。
-        </div>
-      ) : null}
-
-      {tab === 'cron' && (
-        <CronTab items={items} employees={employees} empMap={empMap} writable={writable} onReload={() => void load('cron')} onMsg={setMsg} onError={setError} />
-      )}
-      {tab === 'calendar' && (
-        <CalendarTab items={items} employees={employees} empMap={empMap} writable={writable} onReload={() => void load('calendar')} onMsg={setMsg} onError={setError} />
-      )}
-      {tab === 'webhook' && (
-        <WebhookTab items={items} employees={employees} empMap={empMap} writable={writable} onReload={() => void load('webhook')} onMsg={setMsg} onError={setError} />
-      )}
+    <div className="page auto-page">
+      <AutomationPanel key={tab} tab={tab} onSelect={setTab} />
     </div>
   )
 }
 
-function CronTab(props: {
+function AutomationPanel({ tab, onSelect }: { tab: Tab; onSelect: (tab: Tab) => void }) {
+  const { user, ready, can, canAll } = usePerm()
+  const writable = can('automation.write')
+  const canEdit = (item: Automation) => writable && (canAll('automation.write') || (!!user?.id && item.created_by === user.id))
+  const [items, setItems] = useState<Automation[]>([])
+  const [employees, setEmployees] = useState<Array<{ id: string; name: string }>>([])
+  const [error, setError] = useState('')
+  const [msg, setMsg] = useState('')
+  const [loading, setLoading] = useState(true)
+  const request = useRef(0)
+
+  async function load() {
+    const current = ++request.current
+    setLoading(true)
+    setError('')
+    try {
+      const [autoData, empData] = await Promise.all([
+        listAutomations(tab),
+        apiGet<{ items: Array<{ id: string; name: string }> }>('/employees'),
+      ])
+      if (request.current !== current) return
+      setItems(autoData.items ?? [])
+      setEmployees(empData.items ?? [])
+    } catch (e) {
+      if (request.current === current) setError(e instanceof Error ? e.message : '加载失败')
+    } finally {
+      if (request.current === current) setLoading(false)
+    }
+  }
+
+  useEffect(() => { void load() }, [])
+  const empMap = useMemo(() => Object.fromEntries(employees.map((e) => [e.id, e.name])), [employees])
+  const Content = { cron: CronTab, calendar: CalendarTab, webhook: WebhookTab }[tab]
+
+  return (
+    <>
+      <div className="page-header">
+        <h1>自动化任务</h1>
+        <button type="button" className="btn-ghost" onClick={() => void load()} disabled={loading}>
+          <IconRefresh size={16} /> 刷新
+        </button>
+      </div>
+      <div className="auto-tabs" role="tablist" aria-label="自动化任务类型">
+        {tabs.map(({ key, hint, icon }, index) => (
+          <button
+            key={key}
+            id={`auto-${key}`}
+            type="button"
+            role="tab"
+            aria-controls="auto-content"
+            aria-selected={tab === key}
+            tabIndex={tab === key ? 0 : -1}
+            onKeyDown={(event) => {
+              const position = { ArrowRight: index + 1, ArrowLeft: index - 1, Home: 0, End: tabs.length - 1 }[event.key]
+              if (position == null) return
+              event.preventDefault()
+              const next = tabs[(position + tabs.length) % tabs.length].key
+              onSelect(next)
+              requestAnimationFrame(() => document.getElementById(`auto-${next}`)?.focus())
+            }}
+            onClick={() => onSelect(key)}
+          >
+            <span aria-hidden="true">{icon}</span>
+            <strong>{TAB_LABEL[key]}</strong>
+            <small>{hint}</small>
+          </button>
+        ))}
+      </div>
+      <div id="auto-content" role="tabpanel" aria-labelledby={`auto-${tab}`}>
+        {error && <div className="error" role="alert">{error}</div>}
+        {msg && !error && <div className="ok-msg" role="status">{msg}</div>}
+        {ready && !writable && <p className="muted">当前账号仅可查看自动化任务。</p>}
+        <Content items={items} employees={employees} empMap={empMap} writable={writable} canEdit={canEdit}
+          onReload={load} onMsg={setMsg} onError={setError} loading={loading} />
+      </div>
+    </>
+  )
+}
+
+type TabProps = {
   items: Automation[]
   employees: Array<{ id: string; name: string }>
   empMap: Record<string, string>
   writable: boolean
-  onReload: () => void
+  loading: boolean
+  canEdit: (item: Automation) => boolean
+  onReload: () => Promise<void>
   onMsg: (s: string) => void
   onError: (s: string) => void
-}) {
+}
+
+const RUN_LABEL: Record<string, string> = {
+  triggered: '已触发', job_created: '已创建任务', success: '成功', failed: '失败', skipped: '已跳过',
+}
+
+function RunHistory({ id, version = 0 }: { id: string; version?: number }) {
+  const [runs, setRuns] = useState<AutomationRun[]>([])
+  const [error, setError] = useState('')
+  useEffect(() => {
+    let active = true
+    setError('')
+    void listRuns(id).then((r) => {
+      if (active) setRuns(r.items ?? [])
+    }).catch((err) => {
+      if (active) setError(err instanceof Error ? err.message : '读取记录失败')
+    })
+    return () => { active = false }
+  }, [id, version])
+  return (
+    <div className="auto-history">
+      {error || (!runs.length && '暂无执行记录')}
+      {runs.map((run) => (
+        <div key={run.id}>
+          <time>{formatDateTime(run.created_at)}</time>
+          <span>{run.trigger_source === 'manual' ? '手动执行' : run.trigger_source === 'cron' ? '定时执行' : 'Webhook'}</span>
+          <strong>{RUN_LABEL[run.status] || run.status}</strong>
+          {run.job_id && <Link to={`/jobs/${run.job_id}`}>查看任务</Link>}
+          {run.error && <span className="auto-failure">{run.error}</span>}
+        </div>
+      ))}
+    </div>
+  )
+}
+
+function CronTab(props: TabProps) {
   const [name, setName] = useState('')
   const [employeeId, setEmployeeId] = useState('')
   const [prompt, setPrompt] = useState('')
@@ -338,60 +313,121 @@ function CronTab(props: {
   const [expr, setExpr] = useState('0 9 * * *')
   const [chatId, setChatId] = useState('')
   const [runsOf, setRunsOf] = useState<string | null>(null)
-  const [runs, setRuns] = useState<AutomationRun[]>([])
+  const [editing, setEditing] = useState<Automation | null>(null)
+  const [saving, setSaving] = useState(false)
+  const [running, setRunning] = useState('')
+  const [historyVersion, setHistoryVersion] = useState(0)
+  useEffect(() => setHistoryVersion((v) => v + 1), [props.items])
+  const editor = useRef<HTMLDivElement>(null)
+  const timezone = editing?.timezone || localTimeZone()
   const [deleteTarget, setDeleteTarget] = useState<DeleteTarget | null>(null)
   const [deleting, setDeleting] = useState(false)
 
   const previewExpr = buildCronExpr({ preset, hour, minute, weekday, day, month, customExpr: expr })
 
-  async function onCreate(e: FormEvent) {
+  function fillForm(item: Automation | null) {
+    const cfg = item?.trigger_config ?? {}
+    const cron = String(cfg.expr || '').trim()
+    const parts = cron.split(/\s+/)
+    const values = {
+      preset: String(cfg.preset || (cron ? 'custom' : 'daily')),
+      hour: Number(cfg.hour ?? parts[1]) || 0,
+      minute: Number(cfg.minute ?? parts[0]) || 0,
+      weekday: Number(cfg.weekday ?? parts[4] ?? 1),
+      day: Number(cfg.day ?? parts[2]) || 1,
+      month: Number(cfg.month ?? parts[3]) || 1,
+      customExpr: cron,
+    }
+    if (!cron && cfg.hour == null) values.hour = 9
+    if (!Number.isFinite(values.weekday)) values.weekday = 1
+    // Older rules can store only an expression, or a preset that disagrees with it.
+    const useExpr = cron && buildCronExpr(values) !== cron
+    setEditing(item)
+    setName(item?.name ?? '')
+    setEmployeeId(item?.employee_id ?? '')
+    setPrompt(item?.prompt ?? '')
+    setChatId(item?.notify_chat_id ?? '')
+    setPreset(useExpr ? 'custom' : values.preset)
+    setHour(values.hour)
+    setMinute(values.minute)
+    setWeekday(values.weekday % 7)
+    setDay(values.day)
+    setMonth(values.month)
+    setExpr(cron || '0 9 * * *')
+    if (item) {
+      props.onError('')
+      props.onMsg('')
+      editor.current?.scrollIntoView({ block: 'start' })
+      editor.current?.querySelector('input')?.focus()
+    }
+  }
+
+  async function onSave(e: FormEvent) {
     e.preventDefault()
+    if (saving) return
     props.onError('')
-    const built = buildCronExpr({ preset, hour, minute, weekday, day, month, customExpr: expr })
-    if (!built) {
-      props.onError('请填写有效的调度表达式')
+    props.onMsg('')
+    if (!previewExpr || !employeeId || !name.trim() || !prompt.trim()) {
+      props.onError('请填写名称、数字员工、任务内容和有效的调度表达式')
       return
     }
+    setSaving(true)
     try {
-      await createAutomation({
-        name,
-        trigger_type: 'cron',
+      const body = {
+        name: name.trim(),
         employee_id: employeeId,
         prompt,
-        notify_chat_id: chatId,
-        timezone: localTimeZone(),
+        notify_chat_id: chatId.trim(),
         trigger_config: {
-          preset,
-          expr: built,
-          hour,
-          minute,
+          preset, expr: previewExpr,
+          hour: preset !== 'custom' ? hour : undefined,
+          minute: preset !== 'custom' ? minute : undefined,
           weekday: preset === 'weekly' ? weekday : undefined,
           day: preset === 'monthly' || preset === 'yearly' ? day : undefined,
           month: preset === 'yearly' ? month : undefined,
         },
-      })
-      props.onMsg(`定时任务已创建（${describeCron({ preset, hour, minute, weekday, day, month, expr: built })}）`)
-      setName('')
-      setPrompt('')
-      props.onReload()
+      }
+      if (editing) await updateAutomation(editing.id, body)
+      else await createAutomation({ ...body, trigger_type: 'cron', timezone })
+      props.onMsg(`定时任务「${body.name}」已${editing ? '更新' : '创建'}`)
+      fillForm(null)
+      await props.onReload()
     } catch (err) {
-      props.onError(err instanceof Error ? err.message : '创建失败')
+      props.onError(err instanceof Error ? err.message : '保存失败')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  async function runNow(item: Automation) {
+    if (running) return
+    props.onError('')
+    props.onMsg('')
+    setRunning(item.id)
+    try {
+      const run = await runAutomation(item.id)
+      props.onMsg(`「${item.name}」已提交执行，任务编号 ${run.job_id}`)
+    } catch (err) {
+      props.onError(err instanceof Error ? err.message : '立即执行失败')
+    } finally {
+      setRunning('')
+      setRunsOf(item.id)
+      setHistoryVersion((value) => value + 1)
     }
   }
 
   return (
-    <div className="detail-grid">
+    <div className="detail-grid auto-layout">
       {props.writable && (
-        <div className="panel">
+        <div ref={editor} className="panel auto-editor">
           <div className="panel-header">
             <div>
-              <h2>
-                <IconPlus size={16} /> 新建定时任务
-              </h2>
-              <p>周期与时刻分开选：周期只管「哪天」，时刻任意 00:00–23:59</p>
+              <h2>{editing ? '编辑定时任务' : '新建定时任务'}</h2>
+              <p>{editing ? `正在编辑「${editing.name}」` : '选择执行周期和时间，或填写 Cron 表达式。'}</p>
             </div>
+            {editing && <button type="button" className="btn-ghost btn-sm" disabled={saving} onClick={() => fillForm(null)}>取消编辑</button>}
           </div>
-          <form onSubmit={(e) => void onCreate(e)} className="stack-form">
+          <form onSubmit={onSave} className="stack-form">
             <label>
               <FieldLabel required>名称</FieldLabel>
               <input value={name} onChange={(e) => setName(e.target.value)} required />
@@ -430,7 +466,7 @@ function CronTab(props: {
               <>
                 <div>
                   <div className="muted" style={{ fontSize: 12, marginBottom: 6 }}>
-                    快捷时刻（点一下即可，也可在下方精确选）
+                    常用时刻
                   </div>
                   <div className="auto-chip-row">
                     {TIME_QUICK.map((t) => {
@@ -453,7 +489,7 @@ function CronTab(props: {
                 </div>
                 <div className="auto-time-row">
                   <label>
-                    时（0–23，{timeZoneLabel()}）
+                    时
                     <select value={hour} onChange={(e) => setHour(Number(e.target.value))}>
                       {Array.from({ length: 24 }, (_, i) => (
                         <option key={i} value={i}>
@@ -463,7 +499,7 @@ function CronTab(props: {
                     </select>
                   </label>
                   <label>
-                    分（0–59）
+                    分
                     <select value={minute} onChange={(e) => setMinute(Number(e.target.value))}>
                       {Array.from({ length: 60 }, (_, i) => (
                         <option key={i} value={i}>
@@ -532,17 +568,15 @@ function CronTab(props: {
             )}
 
             <div className="auto-cron-preview">
-              将按 {timeZoneLabel()}：<strong>{describeCron({ preset, hour, minute, weekday, day, month, expr: previewExpr })}</strong>
-              <span className="mono" style={{ marginLeft: 8 }}>
-                {previewExpr}
-              </span>
+              {timeZoneLabel(timezone)} · <strong>{describeCron({ preset, hour, minute, weekday, day, month, expr: previewExpr })}</strong>
+              {preset !== 'custom' && <code>{previewExpr}</code>}
             </div>
 
             <label>
               飞书通知 Chat ID
-              <input value={chatId} onChange={(e) => setChatId(e.target.value)} placeholder="例如 oc_xxx，留空则默认使用数字员工绑定的飞书 OpenID 或群聊" />
+              <input value={chatId} onChange={(e) => setChatId(e.target.value)} placeholder="oc_xxx，留空使用员工的飞书绑定" />
             </label>
-            <button type="submit">创建</button>
+            <button type="submit" disabled={saving}>{saving ? '保存中…' : editing ? '保存修改' : '创建定时任务'}</button>
           </form>
         </div>
       )}
@@ -550,112 +584,67 @@ function CronTab(props: {
       <div className="panel" style={props.writable ? undefined : { gridColumn: '1 / -1' }}>
         <div className="panel-header">
           <div>
-            <h2>定时规则列表</h2>
-            <p>共 {props.items.length} 条</p>
+            <h2>定时任务 <span className="auto-total">{props.items.length}</span></h2>
+            <p>立即执行使用已保存的配置，单次运行不改变定时计划。</p>
           </div>
         </div>
-        <div className="table-wrapper">
-          <table className="table">
-            <thead>
-              <tr>
-                <th>名称</th>
-                <th>员工</th>
-                <th>调度说明</th>
-                <th>状态</th>
-                <th className="col-actions">操作</th>
-              </tr>
-            </thead>
-            <tbody>
-              {props.items.map((a) => {
-                const cfg = (a.trigger_config || {}) as Record<string, unknown>
-                return (
-                  <tr key={a.id} className={a.enabled ? undefined : 'auto-row-off'}>
-                    <td>{a.name}</td>
-                    <td>{props.empMap[a.employee_id] || a.employee_id}</td>
-                    <td>
-                      <div>{describeCron(cfg)} · {timeZoneLabel(a.timezone || localTimeZone())}</div>
-                      <span className="mono" style={{ fontSize: 11 }}>
-                        {String(cfg.expr || '')}
-                      </span>
-                    </td>
-                    <td>
-                      <span className={a.enabled ? 'auto-status is-on' : 'auto-status is-off'}>
-                        {a.enabled ? '启用中' : '已停用'}
-                      </span>
-                    </td>
-                    <td className="col-actions">
-                      <div className="table-actions">
-                        <button
-                          type="button"
-                          className="btn-ghost btn-sm"
-                          onClick={() => {
-                            void listRuns(a.id).then((r) => {
-                              setRunsOf(a.id)
-                              setRuns(r.items ?? [])
-                            })
-                          }}
-                        >
-                          记录
-                        </button>
-                        {props.writable && (
-                          <>
-                            <button
-                              type="button"
-                              className={a.enabled ? 'btn-warn btn-sm' : 'btn-success btn-sm'}
-                              onClick={() => {
-                                void updateAutomation(a.id, { enabled: !a.enabled })
-                                  .then(() => props.onReload())
-                                  .catch((e) => props.onError(e instanceof Error ? e.message : '更新失败'))
-                              }}
-                            >
-                              {a.enabled ? '停用' : '启用'}
-                            </button>
-                            <button
-                              type="button"
-                              className="btn-danger btn-sm"
-                              onClick={() => setDeleteTarget({ id: a.id, name: a.name, kind: '定时任务' })}
-                            >
-                              <IconTrash size={14} />
-                            </button>
-                          </>
-                        )}
-                      </div>
-                    </td>
-                  </tr>
-                )
-              })}
-              {props.items.length === 0 && (
-                <tr>
-                  <td colSpan={5} className="empty-tip">
-                    暂无定时任务
-                  </td>
-                </tr>
+        {props.items.map((a) => (
+          <article key={a.id} className={editing?.id === a.id ? 'auto-rule is-editing' : 'auto-rule'}>
+            <div className="auto-rule-title">
+              <strong>{a.name}</strong>
+              <span className={a.enabled ? 'auto-status is-on' : 'auto-status is-off'}>{a.enabled ? '启用中' : '已停用'}</span>
+            </div>
+            <div className="auto-meta">
+              <span>{props.empMap[a.employee_id] || a.employee_id}</span>
+              <span><IconClock size={14} /> {describeCron(a.trigger_config)}</span>
+              <span>{timeZoneLabel(a.timezone || localTimeZone())}</span>
+            </div>
+            <p className="auto-prompt">{a.prompt}</p>
+            <div className="table-actions">
+              {props.canEdit(a) && (
+                <>
+                  <button type="button" className="btn-sm" disabled={!!running || saving} onClick={() => void runNow(a)}>
+                    <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 2l10 6-10 6z" fill="currentColor" /></svg>
+                    {running === a.id ? '提交中…' : '立即执行'}
+                  </button>
+                  <button type="button" className="btn-ghost btn-sm" disabled={saving} onClick={() => fillForm(a)}>编辑</button>
+                </>
               )}
-            </tbody>
-          </table>
-        </div>
-        {runsOf && (
-          <div style={{ marginTop: '1rem' }}>
-            <h3 style={{ margin: '0 0 0.5rem', fontSize: '0.95rem' }}>执行记录 · {runsOf}</h3>
-            <ul className="mono" style={{ fontSize: 12, margin: 0, paddingLeft: '1.2rem' }}>
-              {runs.map((r) => (
-                <li key={r.id}>
-                  {formatDateTime(r.created_at)} · {r.status} · job={r.job_id || '-'} · {r.trigger_source}
-                </li>
-              ))}
-            </ul>
-          </div>
-        )}
+              <button type="button" className="btn-ghost btn-sm" aria-expanded={runsOf === a.id}
+                onClick={() => setRunsOf(runsOf === a.id ? null : a.id)}>{runsOf === a.id ? '收起记录' : '记录'}</button>
+              {props.canEdit(a) && (
+                <>
+                  <button type="button" className="btn-ghost btn-sm" disabled={saving || running === a.id}
+                    onClick={() => void updateAutomation(a.id, { enabled: !a.enabled })
+                      .then(props.onReload).catch((e) => props.onError(e instanceof Error ? e.message : '更新失败'))}>
+                    {a.enabled ? '停用' : '启用'}
+                  </button>
+                  <button type="button" className="auto-remove btn-sm" aria-label={`删除定时任务 ${a.name}`} disabled={saving || running === a.id}
+                    onClick={() => setDeleteTarget({ id: a.id, name: a.name })}>
+                    <IconTrash size={15} />
+                  </button>
+                </>
+              )}
+            </div>
+            {runsOf === a.id && <RunHistory id={a.id} version={historyVersion} />}
+          </article>
+        ))}
+        {!props.items.length && <div className="auto-empty"><IconClock size={28} />{props.loading ? '加载中…' : '暂无定时任务'}</div>}
       </div>
       {deleteTarget && (
-        <DeleteConfirmModal
-          target={deleteTarget}
+        <ConfirmDialog
+          open
+          title="确认删除定时任务？"
+          description="删除后将停止调度，并移除关联的执行记录。"
+          targetLabel={deleteTarget.name}
+          confirmText="确认删除"
           busy={deleting}
           onCancel={() => setDeleteTarget(null)}
           onConfirm={() => {
             setDeleting(true)
             void deleteAutomation(deleteTarget.id)
               .then(() => {
+                if (editing?.id === deleteTarget.id) fillForm(null)
                 setDeleteTarget(null)
                 props.onReload()
               })
@@ -668,20 +657,14 @@ function CronTab(props: {
   )
 }
 
-function CalendarTab(props: {
-  items: Automation[]
-  employees: Array<{ id: string; name: string }>
-  empMap: Record<string, string>
-  writable: boolean
-  onReload: () => void
-  onMsg: (s: string) => void
-  onError: (s: string) => void
-}) {
+function CalendarTab(props: TabProps) {
   const today = zonedYMD()
   const [year, setYear] = useState(today.year)
   const [month, setMonth] = useState(today.month)
   const [selected, setSelected] = useState(formatDate(today.year, today.month, today.day))
-  const [autoId, setAutoId] = useState('')
+  const [chosenId, setChosenId] = useState<string | null>(null)
+  const [saving, setSaving] = useState(false)
+  const [loadedDay, setLoadedDay] = useState('')
   const [dayItems, setDayItems] = useState<CalendarItem[]>([])
   const [monthCounts, setMonthCounts] = useState<Record<string, number>>({})
   const [drafts, setDrafts] = useState<Array<{ employee_id: string; prompt: string }>>([{ employee_id: '', prompt: '' }])
@@ -699,49 +682,50 @@ function CalendarTab(props: {
   const todayParts = zonedYMD()
   const todayStr = formatDate(todayParts.year, todayParts.month, todayParts.day)
 
-  useEffect(() => {
-    if (autoId && !calendarAutos.some((a) => a.id === autoId)) {
-      setAutoId(calendarAutos[0]?.id ?? '')
-      return
-    }
-    if (!autoId && calendarAutos.length > 0) setAutoId(calendarAutos[0].id)
-  }, [calendarAutos, autoId])
+  const autoId = chosenId ?? calendarAutos[0]?.id ?? ''
+  const current = calendarAutos.find((a) => a.id === autoId)
+  const zone = timeZoneLabel(current?.timezone || localTimeZone())
+  const dayKey = `${autoId}:${selected}`
+  const writable = !props.loading && !saving && loadedDay === dayKey && (current ? props.canEdit(current) : props.writable && !autoId)
 
-  async function refreshMonthDots(id: string, y: number, m: number) {
-    try {
-      const r = await listCalendarItems(id)
-      const prefix = `${y}-${pad2(m + 1)}-`
+  useEffect(() => {
+    let active = true
+    setMonthCounts({})
+    if (!autoId) return
+    void listCalendarItems(autoId).then((r) => {
+      if (!active) return
       const counts: Record<string, number> = {}
       for (const it of r.items ?? []) {
-        const rd = normalizeRunDate(it.run_date)
-        if (!rd.startsWith(prefix)) continue
-        counts[rd] = (counts[rd] || 0) + 1
+        const date = normalizeRunDate(it.run_date)
+        counts[date] = (counts[date] || 0) + 1
       }
       setMonthCounts(counts)
-    } catch {
-      setMonthCounts({})
-    }
-  }
+    }).catch(() => { if (active) setMonthCounts({}) })
+    return () => { active = false }
+  }, [autoId, props.items])
 
   useEffect(() => {
+    let active = true
+    setLoadedDay('')
+    setDayItems([])
+    setDrafts([{ employee_id: '', prompt: '' }])
+    setRunClock('09:00')
     if (!autoId) {
-      setMonthCounts({})
+      setLoadedDay(dayKey)
       return
     }
-    void refreshMonthDots(autoId, year, month)
-  }, [autoId, year, month])
-
-  useEffect(() => {
-    if (!autoId || !selected) return
     void listCalendarItems(autoId, selected)
       .then((r) => {
+        if (!active) return
         const list = r.items ?? []
         setDayItems(list)
         setRunClock(list[0]?.run_clock || '09:00')
-        setDrafts(list.length ? list.map((i) => ({ employee_id: i.employee_id, prompt: i.prompt })) : [{ employee_id: '', prompt: '' }])
+        if (list.length) setDrafts(list.map((i) => ({ employee_id: i.employee_id, prompt: i.prompt })))
+        setLoadedDay(dayKey)
       })
-      .catch((e) => props.onError(e instanceof Error ? e.message : '加载日历失败'))
-  }, [autoId, selected])
+      .catch((e) => { if (active) props.onError(e instanceof Error ? e.message : '加载日历失败') })
+    return () => { active = false }
+  }, [autoId, selected, props.items])
 
   function shiftMonth(delta: number) {
     const d = new Date(year, month + delta, 1)
@@ -759,37 +743,52 @@ function CalendarTab(props: {
       timezone: localTimeZone(),
       trigger_config: {},
     })
-    props.onReload()
-    setAutoId(res.item.id)
     return res.item.id
   }
 
   async function saveDay() {
+    if (!writable) return
     props.onError('')
+    let id = autoId
     try {
-      const clean = drafts.filter((d) => d.employee_id && d.prompt)
-      if (clean.length === 0) {
-        props.onError('请至少填写一步：数字员工与 Prompt')
+      const clean = drafts.filter((d) => d.employee_id || d.prompt.trim())
+      if (!clean.length || clean.some((d) => !d.employee_id || !d.prompt.trim())) {
+        props.onError('请为每一步选择数字员工并填写任务内容')
         return
       }
       if (!/^\d{2}:\d{2}$/.test(runClock)) {
         props.onError('请填写当天执行时间，格式 HH:MM')
         return
       }
-      const id = await ensureCalendar()
-      await putCalendarItems(id, selected, clean, runClock)
-      props.onMsg(`${selected} ${runClock} 已保存 ${clean.length} 条`)
-      const r = await listCalendarItems(id, selected)
-      setDayItems(r.items ?? [])
-      await refreshMonthDots(id, year, month)
+      setSaving(true)
+      id = await ensureCalendar()
+      const result = await putCalendarItems(id, selected, clean, runClock)
+      props.onMsg(`${selected} ${runClock} 已保存 ${clean.length} 步`)
+      setDayItems(result.items ?? [])
+      setMonthCounts((counts) => ({ ...counts, [selected]: clean.length }))
     } catch (e) {
+      if (!autoId && id) {
+        setChosenId(id)
+        await props.onReload()
+      }
       props.onError(e instanceof Error ? e.message : '保存失败')
+      return
+    } finally {
+      setSaving(false)
+    }
+    if (!autoId) {
+      setChosenId(id)
+      await props.onReload()
     }
   }
 
   return (
-    <div className="detail-grid">
+    <div className="detail-grid auto-calendar">
       <div className="panel">
+        <div className="panel-header">
+          <h2>任务日历</h2>
+          <span className="muted">{Object.keys(monthCounts).filter((d) => d.startsWith(`${year}-${pad2(month + 1)}-`)).length} 天有任务</span>
+        </div>
         <div className="auto-cal-nav">
           <button type="button" className="btn-ghost btn-sm" onClick={() => shiftMonth(-1)} aria-label="上一月">
             ‹
@@ -820,6 +819,7 @@ function CalendarTab(props: {
           <button
             type="button"
             className="btn-ghost btn-sm"
+            disabled={saving}
             onClick={() => {
               const t = zonedYMD()
               setYear(t.year)
@@ -829,7 +829,6 @@ function CalendarTab(props: {
           >
             今天
           </button>
-          <span className="muted" style={{ fontSize: 12 }}>{timeZoneLabel()}</span>
         </div>
 
         <div className="stack-form" style={{ marginBottom: '0.75rem' }}>
@@ -837,9 +836,10 @@ function CalendarTab(props: {
             日历规则
             <SearchableSelect
               value={autoId}
-              onChange={setAutoId}
+              onChange={setChosenId}
+              disabled={saving}
               options={[
-                { value: '', label: '（新建）' },
+                ...(props.writable ? [{ value: '', label: '＋ 新建日历' }] : []),
                 ...calendarAutos.map((a) => ({
                   value: a.id,
                   label: a.name,
@@ -857,7 +857,7 @@ function CalendarTab(props: {
               </label>
               <label>
                 飞书 Chat ID
-                <input value={chatId} onChange={(e) => setChatId(e.target.value)} placeholder="例如 oc_xxx，留空则默认使用数字员工绑定的飞书 OpenID 或群聊" />
+                <input value={chatId} onChange={(e) => setChatId(e.target.value)} placeholder="oc_xxx，留空使用员工的飞书绑定" />
               </label>
             </>
           )}
@@ -882,6 +882,8 @@ function CalendarTab(props: {
               <button
                 key={ds}
                 type="button"
+                disabled={saving}
+                aria-label={`${ds}，${count} 步任务`}
                 aria-pressed={active}
                 className={[
                   'auto-cal-cell',
@@ -912,7 +914,7 @@ function CalendarTab(props: {
           })}
         </div>
         <p className="muted" style={{ marginTop: 10, marginBottom: 0, fontSize: 12 }}>
-          有圆点 / 数字的日期已挂任务；选中后在右侧编辑当日链。
+          圆点或数字代表任务步数。选择日期查看当日安排。
         </p>
       </div>
 
@@ -920,19 +922,19 @@ function CalendarTab(props: {
         <div className="panel-header">
           <div>
             <h2>{selected} 任务链</h2>
-            <p>已存 {dayItems.length} 条 · 到达当天时刻后启动第 1 步，上一条成功后再触发下一步 · {timeZoneLabel()}</p>
+            <p>已保存 {dayItems.length} 步 · 每一步成功后执行下一步</p>
           </div>
         </div>
         <div className="auto-time-row" style={{ marginBottom: '0.75rem' }}>
           <label>
-            当天执行时间（{timeZoneLabel()}）
-            <input type="time" value={runClock} onChange={(e) => setRunClock(e.target.value)} required />
+            开始时间（{zone}）
+            <input type="time" disabled={!writable} value={runClock} onChange={(e) => setRunClock(e.target.value)} required />
           </label>
         </div>
 
         {drafts.map((d, idx) => (
           <div key={idx} className="stack-form auto-step-block">
-            <div className="muted" style={{ fontWeight: 600 }}>
+            <div className="auto-step-label">
               第 {idx + 1} 步
             </div>
             <label>
@@ -950,7 +952,7 @@ function CalendarTab(props: {
                   keywords: em.id,
                 }))}
                 placeholder="选择员工…"
-                disabled={!props.writable}
+                disabled={!writable}
                 required
               />
             </label>
@@ -959,7 +961,7 @@ function CalendarTab(props: {
               <textarea
                 rows={2}
                 value={d.prompt}
-                disabled={!props.writable}
+                disabled={!writable}
                 onChange={(e) => {
                   const next = [...drafts]
                   next[idx] = { ...next[idx], prompt: e.target.value }
@@ -968,7 +970,7 @@ function CalendarTab(props: {
                 placeholder="Prompt"
               />
             </label>
-            {props.writable && drafts.length > 1 && (
+            {writable && drafts.length > 1 && (
               <button type="button" className="btn-ghost btn-sm" onClick={() => setDrafts(drafts.filter((_, i) => i !== idx))}>
                 移除此步
               </button>
@@ -976,13 +978,13 @@ function CalendarTab(props: {
           </div>
         ))}
 
-        {props.writable && (
+        {writable && (
           <div className="table-actions" style={{ marginTop: '0.75rem', justifyContent: 'flex-start' }}>
             <button type="button" className="btn-ghost btn-sm" onClick={() => setDrafts([...drafts, { employee_id: '', prompt: '' }])}>
               <IconPlus size={14} /> 添加一步
             </button>
             <button type="button" className="btn-sm" onClick={() => void saveDay()}>
-              保存当日链
+              保存任务链
             </button>
           </div>
         )}
@@ -991,15 +993,7 @@ function CalendarTab(props: {
   )
 }
 
-function WebhookTab(props: {
-  items: Automation[]
-  employees: Array<{ id: string; name: string }>
-  empMap: Record<string, string>
-  writable: boolean
-  onReload: () => void
-  onMsg: (s: string) => void
-  onError: (s: string) => void
-}) {
+function WebhookTab(props: TabProps) {
   const [name, setName] = useState('')
   const [employeeId, setEmployeeId] = useState('')
   const [prompt, setPrompt] = useState('')
@@ -1014,10 +1008,13 @@ function WebhookTab(props: {
   } | null>(null)
   const [expandedId, setExpandedId] = useState<string | null>(null)
   const [runsOf, setRunsOf] = useState<string | null>(null)
-  const [runs, setRuns] = useState<AutomationRun[]>([])
   const [deleteTarget, setDeleteTarget] = useState<DeleteTarget | null>(null)
   const [deleting, setDeleting] = useState(false)
   const [listExpanded, setListExpanded] = useState(false)
+  const secretPanelRef = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (secretBanner) secretPanelRef.current?.scrollIntoView({ block: 'center' })
+  }, [secretBanner])
 
   async function onCreate(e: FormEvent) {
     e.preventDefault()
@@ -1056,10 +1053,16 @@ function WebhookTab(props: {
     }
   }
 
+  async function copyValue(text: string, label: string) {
+    props.onError('')
+    if (await copyToClipboard(text)) props.onMsg(`已复制 ${label}`)
+    else props.onError('复制失败，请手动复制')
+  }
+
   const endpointOf = (pathToken: string) => `${window.location.origin}/api/integrations/automation/hooks/${pathToken}`
 
   const secretPanel = secretBanner ? (
-    <div className="auto-secret-banner" role="status">
+    <div ref={secretPanelRef} className="auto-secret-banner" role="status">
       <div className="auto-secret-banner-head">
         <strong>密钥（仅此一次）· {secretBanner.name}</strong>
         <button type="button" className="btn-ghost btn-sm" onClick={() => setSecretBanner(null)}>
@@ -1078,7 +1081,7 @@ function WebhookTab(props: {
               type="button"
               className="btn-ghost btn-sm"
               onClick={() => {
-                void copyText(endpointOf(secretBanner.pathToken)).then(() => props.onMsg('已复制 Endpoint'))
+                void copyValue(endpointOf(secretBanner.pathToken), 'Endpoint')
               }}
             >
               复制
@@ -1094,7 +1097,7 @@ function WebhookTab(props: {
                 type="button"
                 className="btn-ghost btn-sm"
                 onClick={() => {
-                  void copyText(secretBanner.secrets.hmac_secret).then(() => props.onMsg('已复制 HMAC'))
+                  void copyValue(secretBanner.secrets.hmac_secret, 'HMAC')
                 }}
               >
                 复制
@@ -1111,7 +1114,7 @@ function WebhookTab(props: {
                 type="button"
                 className="btn-ghost btn-sm"
                 onClick={() => {
-                  void copyText(secretBanner.secrets.bearer_token).then(() => props.onMsg('已复制 Bearer'))
+                  void copyValue(secretBanner.secrets.bearer_token, 'Bearer')
                 }}
               >
                 复制
@@ -1126,7 +1129,7 @@ function WebhookTab(props: {
   return (
     <div className="auto-webhook-wrap">
       {secretPanel}
-      <div className={listExpanded ? 'detail-grid is-list-expanded' : 'detail-grid'}>
+      <div className={listExpanded ? 'detail-grid is-list-expanded' : 'detail-grid auto-layout'}>
       {props.writable && !listExpanded && (
         <div className="panel">
           <div className="panel-header">
@@ -1134,7 +1137,7 @@ function WebhookTab(props: {
               <h2>
                 <IconPlus size={16} /> 新建 Webhook
               </h2>
-              <p>创建成功后，本页最上方会出现黄色密钥条（HMAC + Bearer，仅一次）</p>
+              <p>创建后请立即复制 HMAC 和 Bearer 密钥。</p>
             </div>
           </div>
           <form onSubmit={(e) => void onCreate(e)} className="stack-form">
@@ -1162,7 +1165,7 @@ function WebhookTab(props: {
             </label>
             <label>
               飞书 Chat ID
-              <input value={chatId} onChange={(e) => setChatId(e.target.value)} placeholder="例如 oc_xxx，留空则默认使用数字员工绑定的飞书 OpenID 或群聊" />
+              <input value={chatId} onChange={(e) => setChatId(e.target.value)} placeholder="oc_xxx，留空使用员工的飞书绑定" />
             </label>
             <label>
               IP 白名单（逗号分隔，可留空）
@@ -1180,8 +1183,8 @@ function WebhookTab(props: {
       <div className="panel" style={props.writable && !listExpanded ? undefined : { gridColumn: '1 / -1' }}>
         <div className="panel-header">
           <div>
-            <h2>Webhook 列表</h2>
-            <p>共 {props.items.length} 条 · 鉴权/限流/Endpoint 常驻；明文密钥仅创建或轮换时出现在上方</p>
+            <h2>Webhook <span className="auto-total">{props.items.length}</span></h2>
+            <p>查看接收地址、鉴权方式与调用记录。</p>
           </div>
           {props.writable && (
             <button
@@ -1195,148 +1198,100 @@ function WebhookTab(props: {
             </button>
           )}
         </div>
-        <div className="table-wrapper">
-          <table className="table">
-            <thead>
-              <tr>
-                <th>名称</th>
-                <th>员工</th>
-                <th>状态</th>
-                <th>鉴权</th>
-                <th>限流</th>
-                <th>Endpoint</th>
-                <th className="col-actions">操作</th>
-              </tr>
-            </thead>
-            <tbody>
-              {props.items.map((a) => {
-                const cfg = (a.trigger_config || {}) as Record<string, unknown>
-                const token = String(cfg.path_token || '')
-                const modes = Array.isArray(cfg.auth_modes) ? (cfg.auth_modes as string[]) : []
-                const allow = Array.isArray(cfg.ip_allowlist) ? (cfg.ip_allowlist as string[]) : []
-                const rateLim = Number(cfg.rate_limit_per_min || 60)
-                const url = endpointOf(token)
-                const open = expandedId === a.id
-                return (
-                  <Fragment key={a.id}>
-                    <tr className={a.enabled ? undefined : 'auto-row-off'}>
-                      <td>{a.name}</td>
-                      <td>{props.empMap[a.employee_id] || a.employee_id || '—'}</td>
-                      <td>
-                        <span className={a.enabled ? 'auto-status is-on' : 'auto-status is-off'}>
-                          {a.enabled ? '启用中' : '已停用'}
-                        </span>
-                      </td>
-                      <td>
-                        <div className="auto-chip-row">
-                          {modes.length ? (
-                            modes.map((m) => (
-                              <span key={m} className="auto-chip">
-                                {String(m).toUpperCase()}
-                              </span>
-                            ))
-                          ) : (
-                            <span className="muted">—</span>
-                          )}
-                        </div>
-                        {allow.length > 0 && (
-                          <div className="muted" style={{ fontSize: 11, marginTop: 4 }}>
-                            IP: {allow.join(', ')}
-                          </div>
-                        )}
-                      </td>
-                      <td>{rateLim}/分</td>
-                      <td>
-                        <button
-                          type="button"
-                          className="btn-ghost btn-sm"
-                          onClick={() => {
-                            void copyText(url).then(() => props.onMsg('已复制 URL'))
-                          }}
-                        >
-                          复制 URL
-                        </button>
-                        <div className="mono" style={{ fontSize: 11, marginTop: 4, wordBreak: 'break-all' }}>
-                          {url}
-                        </div>
-                      </td>
-                      <td className="col-actions">
-                        <div className="table-actions">
-                          {props.writable && (
-                            <button
-                              type="button"
-                              className={a.enabled ? 'btn-warn btn-sm' : 'btn-success btn-sm'}
-                              onClick={() => {
-                                void updateAutomation(a.id, { enabled: !a.enabled })
-                                  .then(() => props.onReload())
-                                  .catch((e) => props.onError(e instanceof Error ? e.message : '更新失败'))
-                              }}
-                            >
-                              {a.enabled ? '停用' : '启用'}
-                            </button>
-                          )}
-                          <button type="button" className="btn-ghost btn-sm" onClick={() => setExpandedId(open ? null : a.id)}>
-                            {open ? '收起' : '详情'}
-                          </button>
-                          <button
-                            type="button"
-                            className="btn-ghost btn-sm"
-                            onClick={() => {
-                              void listRuns(a.id).then((r) => {
-                                setRunsOf(a.id)
-                                setRuns(r.items ?? [])
-                              })
-                            }}
-                          >
-                            记录
-                          </button>
-                          {props.writable && (
-                            <>
-                              <button
-                                type="button"
-                                className="btn-ghost btn-sm"
-                                onClick={() => {
-                                  void rotateSecrets(a.id)
-                                    .then((r) => {
-                                      setSecretBanner({
-                                        id: a.id,
-                                        name: a.name,
-                                        pathToken: token,
-                                        secrets: r.secrets,
-                                      })
-                                      props.onMsg('密钥已轮换，请立即保存上方明文')
-                                    })
-                                    .catch((e) => props.onError(e instanceof Error ? e.message : '轮换失败'))
-                                }}
-                              >
-                                轮换密钥
-                              </button>
-                              <button
-                                type="button"
-                                className="btn-danger btn-sm"
-                                onClick={() => setDeleteTarget({ id: a.id, name: a.name, kind: 'Webhook' })}
-                              >
-                                <IconTrash size={14} />
-                              </button>
-                            </>
-                          )}
-                        </div>
-                      </td>
-                    </tr>
-                    {open && (
-                      <tr>
-                        <td colSpan={7}>
-                          <div className="auto-hook-detail">
-                            <div>
-                              <strong>Prompt</strong>
-                              <pre className="mono">{a.prompt || '—'}</pre>
-                            </div>
-                            <div>
-                              <strong>飞书 Chat</strong> <span className="mono">{a.notify_chat_id || '默认使用关联员工 (OpenID / 群聊)'}</span>
-                            </div>
-                            <div>
-                              <strong>调用示例</strong>
-                              <pre className="mono">{`# Bearer
+        {props.items.map((a) => {
+          const cfg = a.trigger_config || {}
+          const token = String(cfg.path_token || '')
+          const modes = Array.isArray(cfg.auth_modes) ? cfg.auth_modes as string[] : []
+          const allow = Array.isArray(cfg.ip_allowlist) ? cfg.ip_allowlist as string[] : []
+          const url = endpointOf(token)
+          const open = expandedId === a.id
+          return (
+            <article key={a.id} className="auto-rule">
+              <div className="auto-rule-title">
+                <strong>{a.name}</strong>
+                <span className={a.enabled ? 'auto-status is-on' : 'auto-status is-off'}>{a.enabled ? '启用中' : '已停用'}</span>
+              </div>
+              <div className="auto-meta">
+                <span>{props.empMap[a.employee_id] || a.employee_id}</span>
+                {modes.map((m) => <span key={m} className="auto-chip">{m.toUpperCase()}</span>)}
+                <span>每分钟 {Number(cfg.rate_limit_per_min || 60)} 次</span>
+                {allow.length > 0 && <span>IP 白名单　{allow.join(', ')}</span>}
+              </div>
+              <div className="auto-endpoint">
+                <code>{url}</code>
+                <button type="button" className="btn-ghost btn-sm"
+                  onClick={() => void copyValue(url, 'URL')}>
+                  复制 URL
+                </button>
+              </div>
+              <div className="table-actions">
+                {props.canEdit(a) && (
+                  <button
+                    type="button"
+                    className="btn-ghost btn-sm"
+                    onClick={() => {
+                      void updateAutomation(a.id, { enabled: !a.enabled })
+                        .then(() => props.onReload())
+                        .catch((e) => props.onError(e instanceof Error ? e.message : '更新失败'))
+                    }}
+                  >
+                    {a.enabled ? '停用' : '启用'}
+                  </button>
+                )}
+                <button type="button" className="btn-ghost btn-sm" onClick={() => setExpandedId(open ? null : a.id)}>
+                  {open ? '收起' : '详情'}
+                </button>
+                <button
+                  type="button"
+                  className="btn-ghost btn-sm"
+                  aria-expanded={runsOf === a.id}
+                  onClick={() => setRunsOf(runsOf === a.id ? null : a.id)}
+                >
+                  {runsOf === a.id ? '收起记录' : '记录'}
+                </button>
+                {props.canEdit(a) && (
+                  <>
+                    <button
+                      type="button"
+                      className="btn-ghost btn-sm"
+                      onClick={() => {
+                        void rotateSecrets(a.id)
+                          .then((r) => {
+                            setSecretBanner({
+                              id: a.id,
+                              name: a.name,
+                              pathToken: token,
+                              secrets: r.secrets,
+                            })
+                            props.onMsg('密钥已轮换，请立即保存上方明文')
+                          })
+                          .catch((e) => props.onError(e instanceof Error ? e.message : '轮换失败'))
+                      }}
+                    >
+                      轮换密钥
+                    </button>
+                    <button
+                      type="button"
+                      className="auto-remove btn-sm" aria-label={`删除 Webhook ${a.name}`}
+                      onClick={() => setDeleteTarget({ id: a.id, name: a.name })}
+                    >
+                      <IconTrash size={14} />
+                    </button>
+                  </>
+                )}
+              </div>
+              {open && (
+                <div className="auto-hook-detail">
+                  <div>
+                    <strong>Prompt</strong>
+                    <pre className="mono">{a.prompt || '—'}</pre>
+                  </div>
+                  <div>
+                    <strong>飞书 Chat</strong> <span className="mono">{a.notify_chat_id || '默认使用关联员工 (OpenID / 群聊)'}</span>
+                  </div>
+                  <div>
+                    <strong>调用示例</strong>
+                    <pre className="mono">{`# Bearer
 curl -X POST '${url}' \\
   -H 'Authorization: Bearer <token>' \\
   -H 'X-Idempotency-Key: unique-1' \\
@@ -1352,41 +1307,23 @@ curl -X POST '${url}' \\
   -H 'X-Idempotency-Key: unique-1' \\
   -H 'Content-Type: application/json' \\
   -d "$BODY"`}</pre>
-                            </div>
-                          </div>
-                        </td>
-                      </tr>
-                    )}
-                  </Fragment>
-                )
-              })}
-              {props.items.length === 0 && (
-                <tr>
-                  <td colSpan={7} className="empty-tip">
-                    暂无 Webhook
-                  </td>
-                </tr>
+                  </div>
+                </div>
               )}
-            </tbody>
-          </table>
-        </div>
-        {runsOf && (
-          <div style={{ marginTop: '1rem' }}>
-            <h3 style={{ margin: '0 0 0.5rem', fontSize: '0.95rem' }}>投递记录 · {runsOf}</h3>
-            <ul className="mono" style={{ fontSize: 12, margin: 0, paddingLeft: '1.2rem' }}>
-              {runs.map((r) => (
-                <li key={r.id}>
-                  {formatDateTime(r.created_at)} · {r.status} · {r.error || 'ok'}
-                </li>
-              ))}
-            </ul>
-          </div>
-        )}
+              {runsOf === a.id && <RunHistory id={a.id} />}
+            </article>
+          )
+        })}
+        {!props.items.length && <div className="auto-empty"><IconPlug size={28} />{props.loading ? '加载中…' : '暂无 Webhook'}</div>}
       </div>
       </div>
       {deleteTarget && (
-        <DeleteConfirmModal
-          target={deleteTarget}
+        <ConfirmDialog
+          open
+          title="确认删除 Webhook？"
+          description="删除后接收地址将立即失效，并移除关联的投递记录。"
+          targetLabel={deleteTarget.name}
+          confirmText="确认删除"
           busy={deleting}
           onCancel={() => setDeleteTarget(null)}
           onConfirm={() => {

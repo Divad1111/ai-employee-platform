@@ -45,20 +45,26 @@ export function McpUserAccess({ userId, isSelf, canManage }: {
       <div className="panel-header">
         <div>
           <h2 id="external-mcp-title">外部 MCP 授权</h2>
-          <p>统一管理工作流与工作采集器授权。默认只读；两个服务各自签发凭证，读写权限不包含删除。</p>
+          <p>导出内置及第三方 MCP。内置服务默认只读；拥有 mcp.grant 的人员可分别授予读写权限（不含删除），第三方服务使用本人的 Key。</p>
+          <p>授予采集器写权限后，该用户也能管理全平台共享的 Webhook、轮换接入 Token 和调整 Jira 分发绑定。</p>
         </div>
       </div>
       <div style={{ padding: '0 1.1rem 1.1rem' }}>
         <p>工作流 MCP：{canWrite === null ? '加载中…' : canWrite ? '可创建读写凭证' : '只读'} · 工作采集器：{collectorWrite ? '可创建读写凭证' : '只读'}</p>
-        {canManage && <button type="button" className="btn-ghost" disabled={busy || canWrite === null}
-          onClick={() => void toggleWrite()}>
-          {busy ? '保存中…' : canWrite ? '收回工作流写权限' : '授予工作流写权限'}
-        </button>}
-        {canManage && <button type="button" className="btn-ghost" disabled={busy || canWrite === null} onClick={() => void toggleWrite('personal-work-collector')}>
-          {collectorWrite ? '收回采集器写权限' : '授予采集器写权限'}
-        </button>}
+        {canManage && canWrite !== null && (
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '1rem' }}>
+            <button type="button" className={canWrite ? 'btn-success' : 'btn-danger'} disabled={busy}
+              onClick={() => void toggleWrite()}>
+              {busy ? '保存中…' : canWrite ? '收回工作流写权限' : '授予工作流写权限'}
+            </button>
+            <button type="button" className={collectorWrite ? 'btn-success' : 'btn-danger'} disabled={busy}
+              onClick={() => void toggleWrite('personal-work-collector')}>
+              {collectorWrite ? '收回采集器写权限' : '授予采集器写权限'}
+            </button>
+          </div>
+        )}
         {isSelf && <>
-          <p className="form-hint">为每个客户端创建独立凭证，有效期 90 天。配置下载后即可交给外部客户端，凭证明文仅在创建时返回。第三方服务的权限仍由对应服务管理。</p>
+          <p className="form-hint">为每个客户端创建独立凭证，默认有效期 90 天，导出时可勾选长期凭证。配置下载后即可交给外部客户端，凭证明文仅在创建时返回。第三方服务的权限仍由对应服务管理。</p>
           <McpExportActions key={`${userId}-${revision}`} selfService disabled={busy}
             onMessage={setMessage} onError={setError} />
         </>}

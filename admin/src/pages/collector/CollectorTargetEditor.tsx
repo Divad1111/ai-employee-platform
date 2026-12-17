@@ -1,24 +1,29 @@
 import { useState } from 'react'
+import { usePerm } from '../../stores/permissions'
 import { CollectorListField } from './CollectorListField'
-import { discoverTarget, previewTarget, saveTarget, type CollectorRun, type CollectorTarget } from '../../api/collector'
+import { discoverTarget, previewTarget, saveTarget, setTargetAppRead, type CollectorRun, type CollectorTarget } from '../../api/collector'
 
-export const sourceLabels: Record<string, string> = { jira: 'Jira', sheet: '飞书电子表格', wiki: '飞书 Wiki', bitable: '多维表格', meego: '飞书项目', feishu_im: '飞书消息' }
+export const sourceLabels: Record<string, string> = { sheet: '飞书电子表格', wiki: '飞书 Wiki', bitable: '多维表格', meego: '飞书项目', feishu_im: '飞书消息' }
 export const freshTarget = (): CollectorTarget => ({
   id: '', name: '', source: 'sheet', enabled: false, url: '', interval_minutes: 60, cron: '',
   timezone: 'Asia/Shanghai', notify_baseline: false, version: 0,
-  config: { identity: 'user', range: 'A1:AZ1000', header_row: 1, person_columns: ['开发人', '验收人'], only_mine: true, id_column: '单号', title_column: '标题', status_column: '状态', due_column: '截止日期' },
+  config: { identity: 'auto', range: 'A1:AZ1000', header_row: 1, person_columns: ['开发人', '验收人'], only_mine: true, id_column: '单号', title_column: '标题', status_column: '状态', due_column: '截止日期' },
 })
 
 export function CollectorTargetEditor({ initial, owner, onClose, onSaved }: {
   initial: CollectorTarget; owner?: string; onClose: () => void; onSaved: () => void
 }) {
-  const [target, setTarget] = useState<CollectorTarget>(() => structuredClone(initial))
+  const { canAll } = usePerm()
+  const canGrant = canAll('collector.grant')
+ const [grantMessage,setGrantMessage] = useState('')
+ const [target, setTarget] = useState<CollectorTarget>(() => structuredClone(initial))
   const [discovered, setDiscovered] = useState<Record<string, any> | null>(null)
   const [preview, setPreview] = useState<CollectorRun | null>(null)
   const [busy, setBusy] = useState('')
   const [error, setError] = useState('')
   const [filter, setFilter] = useState(JSON.stringify(initial.config.filter || {}, null, 2))
   const cfg = target.config
+  const shared = ['sheet','wiki','bitable'].includes(target.source) && !cfg.search_only
   const set = (key: keyof CollectorTarget, value: unknown) => { setTarget(t => ({ ...t, [key]: value })); setPreview(null) }
   const config = (key: string, value: unknown) => { setTarget(t => ({ ...t, config: { ...t.config, [key]: value } })); setPreview(null) }
   const field = (key: string, label: string, placeholder = '') => <label className="col-field">{label}
@@ -36,6 +41,7 @@ export function CollectorTargetEditor({ initial, owner, onClose, onSaved }: {
       if (kind === 'discover') setDiscovered(await discoverTarget(value, owner))
       if (kind === 'preview') setPreview(await previewTarget(value, owner))
       if (kind === 'save') { await saveTarget(value, owner); onSaved() }
+      if (kind === 'grant' || kind === 'revoke') { const saved = await saveTarget(value, owner); await setTargetAppRead(saved.id,kind==='grant',owner);setTarget({...saved,app_read_allowed:kind==='grant'});setGrantMessage(kind==='grant'?'已授权此用户按当前资源和筛选条件使用 App 读取':'已撤销 App 读取授权') }
     } catch (e) { setError(e instanceof Error ? e.message : String(e)) }
     finally { setBusy('') }
   }
@@ -50,19 +56,17 @@ export function CollectorTargetEditor({ initial, owner, onClose, onSaved }: {
           <legend><span>1</span> 选择来源与访问身份</legend>
           <div className="col-grid-2">
             <label className="col-field">名称<input value={target.name} onChange={e => set('name', e.target.value)} placeholder="例如：研发周计划" /></label>
-            <label className="col-field">来源<select value={target.source} onChange={e => { set('source', e.target.value); setDiscovered(null) }}>{Object.entries(sourceLabels).map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select></label>
-            {target.source !== 'jira' && target.source !== 'meego' && <label className="col-field">访问身份<select value={cfg.identity || 'user'} onChange={e => config('identity', e.target.value)}><option value="user">我的飞书用户身份</option><option value="app">显式使用飞书应用身份</option></select><small>个人授权失效时会提示重新授权。</small></label>}
+            <label className="col-field">来源<select value={target.source} onChange={e => { set('source', e.target.value); if (e.target.value !== 'wiki' && cfg.search_only) config('search_only', false); setDiscovered(null) }}>{Object.entries(sourceLabels).map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select></label>
+            {shared && <div className="col-field"><strong>统一飞书应用</strong><small>同一范围只采集一次。个人授权用于预览和个人操作。变更资源或筛选条件需要重新授权。</small></div>}
+            {!shared && target.source !== 'meego' && <label className="col-field">访问身份<select value={cfg.identity || 'user'} onChange={e => config('identity', e.target.value)}><option value="auto">个人授权优先，无授权时使用获准的 App 读取</option><option value="user">仅我的飞书用户身份</option><option value="app">显式使用飞书应用身份</option></select><small>App 读取需管理员按目标授权。修改资源或筛选条件后需重新授权；资源权限不足不会自动切换身份。</small></label>}
           </div>
+          {target.migration_note && <div className="col-alert warn"><p>{target.migration_note}</p><button type="button" className="btn-ghost" onClick={() => set('migration_note','')}>已处理，清除迁移提示</button><small>处理资源权限后，先预览验证，再保存启用。</small></div>}
+          {(shared || cfg.identity === 'auto') && <div className="col-field"><small>{target.app_read_allowed ? '当前配置已获 App 读取授权' : '当前配置尚未获 App 读取授权'}</small>{canGrant && <div className="col-actions"><button type="button" className="btn-ghost" onClick={() => void action('grant')}>保存并授予 App 读取</button>{target.app_read_allowed && <button type="button" className="btn-ghost" onClick={() => void action('revoke')}>撤销 App 读取</button>}</div>}{grantMessage && <small role="status">{grantMessage}</small>}</div>}
           {['sheet', 'wiki', 'bitable'].includes(target.source) && <label className="col-field">资源链接<input value={target.url} onChange={e => { set('url', e.target.value); setDiscovered(null) }} placeholder="粘贴飞书文档、表格或 Wiki 链接" /></label>}
           {['sheet', 'wiki', 'bitable'].includes(target.source) && <button type="button" className="btn-ghost" onClick={() => void action('discover')}>读取资源结构</button>}
         </fieldset>
         <fieldset disabled={!!busy}>
           <legend><span>2</span> 配置扫描范围与字段</legend>
-          {target.source === 'jira' && <>
-            <label className="col-field">JQL<textarea rows={4} value={cfg.jql || ''} onChange={e => config('jql', e.target.value)} placeholder="project = GAME AND assignee = currentUser() ORDER BY updated DESC" /></label>
-            <label className="col-check"><input type="checkbox" checked={!!cfg.incremental} onChange={e => config('incremental', e.target.checked)} />启用增量对账</label>
-            <p className="col-muted">增量 JQL 应覆盖已完成事项，才能跟踪完成状态。未启用时扫描整个查询结果并对比快照。</p>
-          </>}
           {target.source === 'sheet' && <>
             {discovered?.sheets && <div className="col-check-list">{discovered.sheets.map((tab: any) => <label key={tab.sheet_id} className="col-check">
               <input type="checkbox" checked={(cfg.sheet_ids || []).includes(tab.sheet_id)} onChange={e => {
@@ -72,6 +76,16 @@ export function CollectorTargetEditor({ initial, owner, onClose, onSaved }: {
             </label>)}</div>}
             {!discovered?.sheets && listField('sheet_ids', '工作表 ID', '多个 ID 用逗号分隔')}
             <label className="col-check"><input type="checkbox" checked={!!cfg.discover_sheets} onChange={e => config('discover_sheets', e.target.checked)} />自动发现工作簿内的工作表</label>
+            <label className="col-check"><input type="checkbox" checked={!!cfg.discover_wiki_siblings} onChange={e => config('discover_wiki_siblings',e.target.checked)} />自动发现 Wiki 中同级周计划表格</label>
+            {cfg.discover_wiki_siblings && field('title_contains','同级表格标题包含','周计划')}
+            {listField('notify_fields','通知正文展示字段（变更明细仍展示全部变化）','状态, 开发人, 验收人, 备注, JIRA')}
+            <details><summary>旧周计划兼容设置</summary>
+              <label className="col-check"><input type="checkbox" checked={cfg.title_column_index === 1} onChange={e => config('title_column_index',e.target.checked ? 1 : 0)} />使用第一列作为任务标题（兼容每周不同的列名）</label>
+              <label className="col-check"><input type="checkbox" checked={!!cfg.auto_header} onChange={e => config('auto_header',e.target.checked)} />在前 20 行自动寻找包含人员列的表头</label>
+              <label className="col-check"><input type="checkbox" checked={!!cfg.skip_unmatched_sheets} onChange={e => config('skip_unmatched_sheets',e.target.checked)} />自动发现时跳过没有人员列的工作表</label>
+              <label className="col-check"><input type="checkbox" checked={!!cfg.duplicate_occurrence} onChange={e => config('duplicate_occurrence',e.target.checked)} />同标识任务按出现顺序区分</label>
+              <small>同名任务重排可能产生变更；配置稳定的唯一标识列可减少这种情况。</small>
+            </details>
             <div className="col-grid-2">
               {field('range', '读取区域', 'A1:AZ1000')}
               <label className="col-field">区域内表头行<input type="number" min={1} value={cfg.header_row || 1} onChange={e => config('header_row', Number(e.target.value))} /></label>
@@ -104,18 +118,19 @@ export function CollectorTargetEditor({ initial, owner, onClose, onSaved }: {
             <label className="col-field">首次回溯天数<input type="number" min={1} max={90} value={cfg.initial_days || 7} onChange={e => config('initial_days', Number(e.target.value))} /></label>
             <label className="col-check"><input type="checkbox" checked={cfg.only_mentioned !== false} onChange={e => config('only_mentioned', e.target.checked)} />只关注 @ 我的消息</label>
           </>}
-          {['jira', 'sheet', 'bitable', 'meego'].includes(target.source) && <>
+          {['sheet', 'bitable', 'meego'].includes(target.source) && <>
             <label className="col-check"><input type="checkbox" checked={cfg.only_mine !== false} onChange={e => config('only_mine', e.target.checked)} />按我的姓名、别名或账号匹配事项</label>
             {listField('done_statuses', '视为完成的状态', '留空使用完成、已完成、Done、Closed 等默认值')}
           </>}
         </fieldset>
         <fieldset disabled={!!busy}>
           <legend><span>3</span> 调度与首次采集</legend>
+          {shared && <p className="col-muted">已有公共源沿用统一周期。新源使用以下初始周期，后续在公共采集源中调整。</p>}
           <div className="col-grid-2">
-            <label className="col-field">扫描间隔（分钟）<input type="number" min={1} max={10080} value={target.interval_minutes} onChange={e => set('interval_minutes', Number(e.target.value))} /></label>
-            <label className="col-field">时区<input value={target.timezone} onChange={e => set('timezone', e.target.value)} /></label>
+            <label className="col-field">扫描间隔（分钟）<input type="number" min={1} max={10080} disabled={shared && !!target.source_id} value={target.interval_minutes} onChange={e => set('interval_minutes', Number(e.target.value))} /></label>
+            <label className="col-field">时区<input disabled={shared && !!target.source_id} value={target.timezone} onChange={e => set('timezone', e.target.value)} /></label>
           </div>
-          <details><summary>Cron 调度</summary><label className="col-field">Cron 表达式<input value={target.cron} onChange={e => set('cron', e.target.value)} placeholder="0 9 * * 1-5" /><small>填写后优先使用 Cron。</small></label></details>
+          <details><summary>Cron 调度</summary><label className="col-field">Cron 表达式<input disabled={shared && !!target.source_id} value={target.cron} onChange={e => set('cron', e.target.value)} placeholder="0 9 * * 1-5" /><small>填写后优先使用 Cron。</small></label></details>
           <label className="col-check"><input type="checkbox" checked={target.notify_baseline} onChange={e => set('notify_baseline', e.target.checked)} />首次扫描也应用通知规则</label>
           <label className="col-check"><input type="checkbox" disabled={!!cfg.search_only} checked={target.enabled} onChange={e => set('enabled', e.target.checked)} />保存后启用定时采集</label>
         </fieldset>
@@ -126,7 +141,7 @@ export function CollectorTargetEditor({ initial, owner, onClose, onSaved }: {
         <button type="button" className="btn-primary" disabled={!!busy} onClick={() => void action('preview')}>{busy === 'preview' ? '正在读取与匹配…' : '预览本次扫描'}</button>
         {busy && <p role="status">正在{busy === 'discover' ? '读取资源结构' : busy === 'save' ? '保存配置' : '生成预览'}…</p>}
         {discovered && <div className="col-preview-result"><strong>资源已识别</strong><p>{discovered.type} · {discovered.sheets?.length ?? discovered.children?.length ?? discovered.tables?.length ?? 1} 个资源</p></div>}
-        {preview && <div className="col-preview-result"><strong>找到 {preview.count} 条记录</strong><p>{preview.changes} 条变更 · 以下展示样例</p>
+        {preview && <div className="col-preview-result"><strong>找到 {preview.count} 条记录</strong><p>{preview.read_identity === 'app' ? '应用身份读取 · ' : preview.read_identity === 'user' ? '个人身份读取 · ' : ''}{preview.changes} 条变更 · 以下展示样例</p>
           {preview.samples?.map(item => <article key={item.id}><b>{item.title || item.id}</b><p>{item.status || '未填写状态'} {item.due_date && `· ${item.due_date}`}</p></article>)}
           {preview.events?.slice(0, 6).map(e => <p key={e.id} className="col-muted">{e.item.title}：{e.reason}</p>)}
         </div>}

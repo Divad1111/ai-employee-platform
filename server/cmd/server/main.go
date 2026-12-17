@@ -311,11 +311,10 @@ func main() {
 			return statepg.Claim(ctx, pgSQL, "automation:"+key, ttl)
 		}
 	}
-	autoSvc.SetNotify(automation.FeishuBridge{Svc: feishuSvc}, notifySvc)
+	autoSvc.SetNotify(feishuSvc, notifySvc)
 	sched.OnTerminal = func(ctx context.Context, j *job.Job) {
 		taskConversationSvc.OnJobStatus(ctx, j.ID, j.Status, j.Result)
-		_ = notifySvc.OnJobTerminal(ctx, j)
-		autoSvc.OnJobTerminal(ctx, j)
+		_ = notifySvc.DispatchTerminal(ctx, j, autoSvc)
 	}
 	autoSvc.Quota = quotaSvc
 	autoSvc.Roles = func(ctx context.Context, userID string) []string {
@@ -393,7 +392,7 @@ func main() {
 		}
 		// 工作站没带上驱动引擎时，用员工默认引擎，避免会话被记成空值后在界面上被看成 Cursor。
 		sessionProvider := strings.TrimSpace(payload["provider"])
-		if sessionProvider == "" && empID != "" {
+		if sessionProvider == "" && empID != "" && ev.GetType() != aiev1.EventType_EVENT_TYPE_JOB_PROGRESS {
 			if e, err := empSvc.Get(ctx, empID); err == nil && e != nil {
 				sessionProvider = e.DefaultProvider
 			}
@@ -442,6 +441,15 @@ func main() {
 				}
 			}
 		case aiev1.EventType_EVENT_TYPE_JOB_PROGRESS:
+			if running := recoverJobStart(ctx, jobSvc, jobID, wsID, sessID, payload); running != nil {
+				if e, err := empSvc.Get(ctx, running.EmployeeID); err == nil && e != nil {
+					sessionProvider = e.DefaultProvider
+				}
+				if _, err := sessSvc.ReportFromWorkstation(ctx, sessID, running.EmployeeID, wsID, running.WorkspaceID, sessionProvider, session.StatusBusy); err == nil {
+					_ = jobSvc.BindSession(ctx, jobID, sessID)
+				}
+				taskConversationSvc.OnJobStatus(ctx, jobID, job.StatusRunning, "")
+			}
 			switch payload["kind"] {
 			case "agent_delta":
 				sequence, _ := strconv.ParseUint(payload["delta_sequence"], 10, 64)
@@ -458,18 +466,17 @@ func main() {
 					_ = jobSvc.AppendEvent(ctx, jobID, "AGENT_REPLY", map[string]string{"reply": reply})
 				}
 				uj, err := jobSvc.Transition(ctx, jobID, job.StatusSuccess, "workstation", wsID, payload)
-				sched.Release(wsID)
 				if err != nil {
 					fmt.Printf("[Server] ⚠️ Transition to SUCCESS 失败 (job=%s): %v\n", jobID, err)
 				}
 				if err == nil && uj != nil {
+					sched.Release(wsID)
 					taskConversationSvc.OnJobStatus(ctx, jobID, job.StatusSuccess, payload["reply"])
 					if uj.Result == "" && payload["reply"] != "" {
 						uj.Result = payload["reply"]
 					}
 					recordJobTokens(ctx, jobSvc, tokenUsageSvc, quotaStore, jobID, wsID, empID, payload)
-					_ = notifySvc.OnJobTerminal(ctx, uj)
-					autoSvc.OnJobTerminal(ctx, uj)
+					_ = notifySvc.DispatchTerminal(ctx, uj, autoSvc)
 				}
 			}
 		case aiev1.EventType_EVENT_TYPE_JOB_FAILED:
@@ -479,15 +486,14 @@ func main() {
 					_ = jobSvc.AppendEvent(ctx, jobID, "AGENT_REPLY", map[string]string{"reply": reply, "partial": "true"})
 				}
 				uj, err := jobSvc.Transition(ctx, jobID, job.StatusFailed, "workstation", wsID, payload)
-				sched.Release(wsID)
 				if err != nil {
 					fmt.Printf("[Server] ⚠️ Transition to FAILED 失败 (job=%s): %v\n", jobID, err)
 				}
 				if err == nil && uj != nil {
+					sched.Release(wsID)
 					taskConversationSvc.OnJobStatus(ctx, jobID, job.StatusFailed, payload["reply"])
 					recordJobTokens(ctx, jobSvc, tokenUsageSvc, quotaStore, jobID, wsID, empID, payload)
-					_ = notifySvc.OnJobTerminal(ctx, uj)
-					autoSvc.OnJobTerminal(ctx, uj)
+					_ = notifySvc.DispatchTerminal(ctx, uj, autoSvc)
 				}
 			}
 		case aiev1.EventType_EVENT_TYPE_JOB_INQUIRY:
@@ -575,11 +581,24 @@ func main() {
 	wfSvc := workflowmcp.NewService(wfStore)
 	mcpAuthSvc := mcpauth.NewService(mcpTokStore)
 	mcpSvc := mcp.NewService(mcpStore, secretMgr)
+	mcpSvc.ResolvePrincipal = func(ctx context.Context, userID string) (mcp.Principal, error) {
+		u, err := authSvc.Users().FindByID(ctx, userID)
+		if err != nil || u == nil || u.Status != auth.StatusActive {
+			return mcp.Principal{}, auth.ErrForbidden
+		}
+		grants, err := authSvc.Users().ListPermissionGrants(ctx, u.Roles)
+		if err != nil {
+			return mcp.Principal{}, err
+		}
+		return mcp.NewPrincipal(u.ID, u.Roles, grants), nil
+	}
 	var collectorStore collector.Store = collector.NewMemoryStore()
 	if pgSQL != nil {
 		collectorStore = collector.NewPostgresStore(pgSQL)
 	}
 	collectorSvc := collector.NewService(collectorStore, secretMgr)
+	collectorSvc.PublicSources = true
+	collectorSvc.JiraWebhookSecret = os.Getenv("AIE_JIRA_WEBHOOK_SECRET")
 	collectorSvc.PlatformApp = func() (string, string, error) {
 		c := feishuSvc.GetConfigPublic()
 		if !c.Enabled {
@@ -588,6 +607,13 @@ func main() {
 		secret, err := feishuSvc.GetAppSecret()
 		return c.AppID, secret, err
 	}
+	collectorSvc.UserIDByUsername = func(ctx context.Context, username string) (string, error) {
+		u, err := users.FindByUsername(ctx, username)
+		if err != nil || u == nil || u.Username != username || u.Status != auth.StatusActive {
+			return "", auth.ErrForbidden
+		}
+		return u.ID, nil
+	}
 	collectorSvc.UserActive = func(ctx context.Context, id string) bool {
 		u, err := users.FindByID(ctx, id)
 		return err == nil && u != nil && u.Status == auth.StatusActive
@@ -595,6 +621,24 @@ func main() {
 	collectorSvc.Audit = func(ctx context.Context, userID, tool, result string) {
 		auditor.Log(ctx, "USER", userID, "collector.tool", result, "", map[string]string{"tool": tool})
 	}
+	jobNotifier := &collector.JobNotifier{
+		Accounts: collectorSvc, GetJob: jobSvc.Get,
+		SendText: func(ctx context.Context, owner, appID, openID, body, key string) (string, error) {
+			u, err := users.FindByID(ctx, owner)
+			if err != nil || u == nil || u.Status != auth.StatusActive {
+				return "", auth.ErrForbidden
+			}
+			out, err := feishuSvc.SendJobText(ctx, appID, openID, "【平台任务 · "+u.Username+"】\n"+body, key)
+			if err != nil {
+				return "", err
+			}
+			return out.MessageID, nil
+		},
+		Audit: func(ctx context.Context, owner, result string, meta map[string]string) {
+			auditor.Log(ctx, "USER", owner, "feishu.job_message", result, "", meta)
+		},
+	}
+	sched.PrepareNotifications = jobNotifier.Prepare
 	feishuSvc.SetEventObserver(func(ctx context.Context, ev feishu.IncomingEvent) {
 		collectorSvc.ObserveFeishuEvent(ctx, ev.ChatID, ev.MessageID)
 	})
@@ -739,7 +783,7 @@ func main() {
 		Backup:          backupSvc,
 		Infrastructure:  infrastructureSvc,
 	})
-	mcpSrv := &mcpserver.Server{WF: wfSvc, MCPAuth: mcpAuthSvc, Auth: authSvc, Syncer: sched}
+	mcpSrv := &mcpserver.Server{WF: wfSvc, MCPAuth: mcpAuthSvc, Auth: authSvc, Syncer: sched, JobNotifications: jobNotifier}
 	resolveEmployee := func(ctx context.Context, id, service string) (string, []string, []string, error) {
 		e, err := empSvc.Get(ctx, id)
 		if err != nil || e == nil || e.Status == employee.StatusDisabled || !collectorSvc.UserActive(ctx, e.OwnerUserID) {
@@ -767,8 +811,12 @@ func main() {
 		srv, err := mcpSvc.GetServer(ctx, b.ID)
 		return err == nil && srv.Status == mcp.StatusActive
 	}
-	mcpSrv.ResolveEmployee, mcpSrv.Enabled = resolveEmployee, enabledBuiltin
-	collectorMCP := &mcpserver.Server{MCPAuth: mcpAuthSvc, Auth: authSvc, Provider: &collector.Provider{Service: collectorSvc}, ResolveEmployee: resolveEmployee, Enabled: enabledBuiltin}
+	canUseMCP := func(ctx context.Context, userID, service string, export bool) bool {
+		b, ok := mcpauth.FindBuiltin(service)
+		return ok && mcpSvc.UserCanAccess(ctx, userID, b.ID, export)
+	}
+	mcpSrv.ResolveEmployee, mcpSrv.Enabled, mcpSrv.CanUse = resolveEmployee, enabledBuiltin, canUseMCP
+	collectorMCP := &mcpserver.Server{MCPAuth: mcpAuthSvc, Auth: authSvc, Provider: &collector.Provider{Service: collectorSvc}, ResolveEmployee: resolveEmployee, Enabled: enabledBuiltin, CanUse: canUseMCP}
 	mux := http.NewServeMux()
 	mux.Handle("/", httpHandler)
 	mux.Handle("/mcp", mcpSrv.Handler())

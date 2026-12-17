@@ -1,6 +1,7 @@
 /**
  * Employee 详情：对齐设计文档 §10，聚合 overview + 可编辑绑定。
  */
+import { usePerm } from '../stores/permissions'
 import { FormEvent, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { apiDelete, apiGet, apiPatch, apiPost } from '../api/client'
@@ -26,6 +27,7 @@ import { StatusBadge } from '../components/StatusBadge'
 import { EntityName } from '../components/EntityName'
 import { IconAlertTriangle } from '../components/Icons'
 import { SearchableSelect } from '../components/SearchableSelect'
+import { EmployeeFeishuBinding, type FeishuBinding } from './EmployeeFeishuBinding'
 import { AlertDialog } from '../components/AlertDialog'
 
 /** Provider 中文名在选项里按工作站上报动态生成。 */
@@ -69,13 +71,6 @@ type Job = {
   prompt: string
 }
 
-type FeishuBinding = {
-  employee_id: string
-  feishu_open_id: string
-  feishu_bot_alias: string
-  chat_id: string
-}
-
 type Overview = {
   employee: Emp
   sessions: Session[]
@@ -86,6 +81,7 @@ type Overview = {
 }
 
 export function EmployeeDetailPage() {
+  const { can, canAll, user } = usePerm()
   const { id } = useParams()
   const navigate = useNavigate()
   const [ov, setOv] = useState<Overview | null>(null)
@@ -464,15 +460,18 @@ export function EmployeeDetailPage() {
     }
   }
 
-  if (!ov) {
+  if (!ov || ov.employee.id !== id) {
     return (
       <section>
-        <div className="empty-tip">正在加载员工档案信息...</div>
+        {error ? <div className="error">{error}</div> : <div className="empty-tip">正在加载员工档案信息...</div>}
       </section>
     )
   }
 
   const { employee: e, sessions, jobs, workflows, effective_skills, feishu } = ov
+  const mayUse = (code: string) => canAll(code) || (can(code) && !!user?.id && e.owner_user_id === user.id)
+  const canGrant = mayUse('workflow.grant')
+  const canEdit = mayUse('employee.write')
 
   return (
     <section>
@@ -490,10 +489,10 @@ export function EmployeeDetailPage() {
           <p>{e.description || e.role_summary || '暂无职责说明'}</p>
         </div>
         <div style={{ display: 'flex', gap: '0.5rem' }}>
-          <button type="button" onClick={() => void onStartSession()}>
+          {mayUse('session.write') && <button type="button" onClick={() => void onStartSession()}>
             启动专属会话
-          </button>
-          <button
+          </button>}
+          {mayUse('employee.delete') && <button
             type="button"
             className="btn-danger"
             onClick={() => {
@@ -506,7 +505,7 @@ export function EmployeeDetailPage() {
             }}
           >
             删除员工
-          </button>
+          </button>}
         </div>
       </header>
 
@@ -520,6 +519,7 @@ export function EmployeeDetailPage() {
             <p>模型列表优先使用服务端缓存；缓存为空时自动同步，也可以手动刷新</p>
           </div>
         </div>
+        <fieldset disabled={!canEdit} style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}>
         <form className="inline-form" onSubmit={onSaveBindings}>
           <label style={{ display: 'flex', flexDirection: 'column', gap: '0.2rem', fontSize: '0.82rem', fontWeight: 600 }}>
             绑定工作站 (Workstation ID)
@@ -607,6 +607,7 @@ export function EmployeeDetailPage() {
                 type="button"
                 className="btn-ghost btn-sm"
                 style={{ padding: '0.1rem 0.4rem', fontSize: '0.72rem', height: 'auto' }}
+                disabled={!mayUse('workspace.write')}
                 onClick={() => setShowCreateWs((prev) => !prev)}
               >
                 {showCreateWs ? '✕ 取消新建' : '➕ 快速新建'}
@@ -625,10 +626,11 @@ export function EmployeeDetailPage() {
               </span>
             ) : null}
           </label>
-          <button type="submit" style={{ alignSelf: 'flex-end' }}>保存配置</button>
+          {canEdit && <button type="submit" style={{ alignSelf: 'flex-end' }}>保存配置</button>}
         </form>
+        </fieldset>
 
-        {showCreateWs && (
+        {canEdit && mayUse('workspace.write') && showCreateWs && (
           <div style={{ marginTop: '1rem', padding: '1rem', background: '#f8fafc', border: '1px solid var(--border-subtle)', borderRadius: 'var(--radius-md)' }}>
             <h4 style={{ margin: '0 0 0.5rem 0', fontSize: '0.9rem', color: 'var(--brand-700)' }}>快速新建项目工作区</h4>
             <p style={{ margin: '0 0 0.75rem', fontSize: '0.82rem', color: 'var(--text-muted)' }}>
@@ -755,7 +757,7 @@ export function EmployeeDetailPage() {
         </div>
 
         {/* 添加绑定表单 */}
-        {unbondedServers.length > 0 ? (
+        {!canGrant ? null : unbondedServers.length > 0 ? (
           <form
             className="inline-form"
             onSubmit={handleAddMcpBinding}
@@ -884,6 +886,7 @@ export function EmployeeDetailPage() {
                       </td>
                       <td>
                         <select
+                          disabled={!canGrant}
                           value={b.credential_id || ''}
                           onChange={(e) => void handleChangeBindingCredential(b.id, e.target.value)}
                           style={{
@@ -908,6 +911,7 @@ export function EmployeeDetailPage() {
                           type="button"
                           className={b.enabled ? 'badge badge-ok' : 'badge badge-neutral'}
                           style={{ cursor: 'pointer', border: '1px solid transparent', padding: '0.25rem 0.6rem' }}
+                          disabled={!canGrant}
                           onClick={() => void handleToggleMcpBinding(b)}
                           title="点击切换启用状态"
                         >
@@ -925,6 +929,7 @@ export function EmployeeDetailPage() {
                             type="button"
                             className="btn-ghost btn-sm"
                             style={{ color: '#dc2626', borderColor: '#fecaca' }}
+                            disabled={!canGrant}
                             onClick={() => void handleUnbindMcp(b)}
                           >
                             解绑
@@ -946,7 +951,7 @@ export function EmployeeDetailPage() {
 
       <div className="panel" style={{ marginTop: '1rem' }}>
         <h2>已授权工作流</h2>
-        <form
+        {canGrant && <form
           className="inline-form"
           style={{ marginTop: '0.75rem' }}
           onSubmit={(ev) => {
@@ -966,13 +971,13 @@ export function EmployeeDetailPage() {
             style={{ minWidth: 220 }}
           />
           <button type="submit">授权</button>
-        </form>
+        </form>}
         {workflows && workflows.length > 0 ? (
           <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', marginTop: '0.75rem' }}>
             {workflows.map((w) => (
               <span key={w.id} className="badge badge-ok" style={{ display: 'inline-flex', gap: '0.35rem', alignItems: 'center' }}>
                 {w.name}
-                <button
+                {canGrant && <button
                   type="button"
                   className="btn-ghost btn-sm"
                   style={{ padding: '0 0.25rem' }}
@@ -982,7 +987,7 @@ export function EmployeeDetailPage() {
                   }}
                 >
                   ×
-                </button>
+                </button>}
               </span>
             ))}
           </div>
@@ -1001,24 +1006,12 @@ export function EmployeeDetailPage() {
         )}
       </div>
 
-      <div className="panel" style={{ marginTop: '1rem' }}>
-        <div className="panel-header">
-          <div>
-            <h2>飞书协同绑定状态</h2>
-            <p>{feishu ? '该员工已绑定飞书呼叫别名' : '尚未绑定飞书，绑定后可在飞书里通过别名呼叫该员工'}</p>
-          </div>
-          {feishu ? null : (
-            <Link className="btn btn-sm" to={`/feishu?employee=${encodeURIComponent(e.id)}#feishu-bindings`}>
-              绑定飞书
-            </Link>
-          )}
-        </div>
-        {feishu ? (
-          <p style={{ margin: '0 1.1rem 1rem', fontSize: '0.88rem' }}>
-            机器人别名: <strong>@{feishu.feishu_bot_alias}</strong> · 飞书 OpenID: <span className="mono">{feishu.feishu_open_id || '—'}</span>
-          </p>
-        ) : null}
-      </div>
+      <EmployeeFeishuBinding
+        key={e.id}
+        employee={e}
+        binding={feishu}
+        onChange={(binding) => setOv((current) => current?.employee.id === e.id ? { ...current, feishu: binding } : current)}
+      />
 
       {/* 删除数字员工危险操作二次确认弹窗 */}
       {showDeleteModal ? (
@@ -1124,7 +1117,7 @@ export function EmployeeDetailPage() {
               <input
                 autoFocus
                 type="password"
-                placeholder="请输入管理员密码以确认删除 (默认 admin123)"
+                placeholder="请输入当前账号密码以确认删除"
                 value={adminPassword}
                 onChange={(ev) => setAdminPassword(ev.target.value)}
                 style={{ width: '100%', boxSizing: 'border-box' }}

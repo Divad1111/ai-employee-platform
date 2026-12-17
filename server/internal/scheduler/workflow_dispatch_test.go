@@ -59,8 +59,11 @@ func TestExpiredCredentialFailsUntilNewJobIsSubmitted(t *testing.T) {
 		t.Fatal(err)
 	}
 	mcpSvc := mcp.NewService(mcp.NewMemoryStore(), secret.NewManager(vault, secret.NewMemoryBindings(), nil))
+	mcpSvc.ResolvePrincipal = func(_ context.Context, id string) (mcp.Principal, error) {
+		return mcp.Principal{UserID: id, ManageOwn: true}, nil
+	}
 	sched.SetMCP(mcpSvc)
-	srv, err := mcpSvc.CreateServer(ctx, mcp.CreateServerInput{Name: "jira", Endpoint: "http://localhost/mcp"})
+	srv, err := mcpSvc.CreateServer(ctx, mcp.CreateServerInput{CreatedBy: "u", Name: "jira", Endpoint: "http://localhost/mcp"})
 	if err != nil {
 		t.Fatal(err)
 	}

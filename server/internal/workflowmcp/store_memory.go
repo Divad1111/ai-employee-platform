@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 )
@@ -283,19 +284,16 @@ func (m *MemoryStore) SearchKnowledge(_ context.Context, query, namespace string
 	if limit <= 0 {
 		limit = 10
 	}
-	type scored struct {
-		hit   KnowledgeHit
-		score float64
+	query = strings.ToLower(strings.TrimSpace(query))
+	if query == "" {
+		return nil, nil
 	}
-	var hits []scored
-	for docID, chunks := range m.chunks {
-		doc, ok := m.knowledge[docID]
-		if !ok {
-			continue
-		}
+	var hits []KnowledgeHit
+	for docID, doc := range m.knowledge {
 		if namespace != "" && doc.Namespace != namespace {
 			continue
 		}
+		chunks := m.chunks[docID]
 		best := 0.0
 		bestContent := ""
 		for _, c := range chunks {
@@ -305,22 +303,30 @@ func (m *MemoryStore) SearchKnowledge(_ context.Context, query, namespace string
 				bestContent = c.Content
 			}
 		}
-		if best > 0 {
-			hits = append(hits, scored{hit: KnowledgeHit{
+		score := best / (1 + best) // 与 PostgreSQL 的 ts_rank_cd(..., 32) 一样，将正文分数限制在 1 以下。
+		if strings.Contains(strings.ToLower(doc.Title), query) || strings.Contains(strings.ToLower(doc.Path), query) {
+			score++
+			if best == 0 && len(chunks) > 0 {
+				bestContent = chunks[0].Content
+			}
+		}
+		if score > 0 {
+			hits = append(hits, KnowledgeHit{
 				ID: doc.ID, Title: doc.Title, Source: doc.Source, Path: doc.Path,
-				Score: best, Content: bestContent, Metadata: doc.Metadata,
-			}, score: best})
+				Score: score, Content: bestContent, Metadata: doc.Metadata,
+			})
 		}
 	}
-	sort.Slice(hits, func(i, j int) bool { return hits[i].score > hits[j].score })
+	sort.Slice(hits, func(i, j int) bool {
+		if hits[i].Score == hits[j].Score {
+			return hits[i].ID < hits[j].ID
+		}
+		return hits[i].Score > hits[j].Score
+	})
 	if len(hits) > limit {
 		hits = hits[:limit]
 	}
-	out := make([]KnowledgeHit, len(hits))
-	for i, h := range hits {
-		out[i] = h.hit
-	}
-	return out, nil
+	return hits, nil
 }
 
 func (m *MemoryStore) ListAllDocIDs(_ context.Context) ([]string, error) {

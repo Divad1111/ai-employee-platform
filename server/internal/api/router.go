@@ -152,10 +152,10 @@ func NewRouter(d Deps) http.Handler {
 	mux.HandleFunc("GET /api/dashboard", d.requirePerm("employee.read", d.handleDashboard))
 
 	// Employees
-	mux.HandleFunc("GET /api/employees", d.requirePerm("employee.read", d.handleListEmployees))
+	mux.HandleFunc("GET /api/employees", d.requireEmployeeAccess("employee.read", d.handleListEmployees))
 	mux.HandleFunc("POST /api/employees", d.requirePerm("employee.write", d.handleCreateEmployee))
-	mux.HandleFunc("GET /api/employees/{id}", d.requirePerm("employee.read", d.handleGetEmployee))
-	mux.HandleFunc("GET /api/employees/{id}/overview", d.requirePerm("employee.read", d.handleEmployeeOverview))
+	mux.HandleFunc("GET /api/employees/{id}", d.requireEmployeeAccess("employee.read", d.handleGetEmployee))
+	mux.HandleFunc("GET /api/employees/{id}/overview", d.requireEmployeeAccess("employee.read", d.handleEmployeeOverview))
 	mux.HandleFunc("PATCH /api/employees/{id}", d.requirePerm("employee.write", d.handleUpdateEmployee))
 	mux.HandleFunc("POST /api/employees/{id}/disable", d.requirePerm("employee.write", d.handleDisableEmployee))
 	mux.HandleFunc("DELETE /api/employees/{id}", d.requirePermStepUp("employee.delete", d.handleDeleteEmployee))
@@ -174,7 +174,7 @@ func NewRouter(d Deps) http.Handler {
 	mux.HandleFunc("POST /api/workstations/{id}/models/refresh", d.requirePerm("workstation.read", d.handleRefreshWorkstationModels))
 	mux.HandleFunc("PATCH /api/workstations/{id}", d.requirePerm("workstation.write", d.handleUpdateWorkstation))
 	mux.HandleFunc("DELETE /api/workstations/{id}", d.requirePermStepUp("workstation.write", d.handleDeleteWorkstation))
-	mux.HandleFunc("PUT /api/workstations/{id}/workspace-roots", d.requireAuth(d.handleWorkspaceRoots))
+	mux.HandleFunc("PUT /api/workstations/{id}/workspace-roots", d.requirePerm("workstation.write", d.handleWorkspaceRoots))
 	mux.HandleFunc("GET /api/workstations/{id}/sharing", d.requirePerm("workstation.read", d.handleGetWSSharing))
 	mux.HandleFunc("PUT /api/workstations/{id}/sharing", d.requirePerm("workstation.read", d.handlePutWSSharing))
 	mux.HandleFunc("GET /api/workstations/{id}/members", d.requirePerm("workstation.read", d.handleListWSMembers))
@@ -213,10 +213,10 @@ func NewRouter(d Deps) http.Handler {
 	mux.HandleFunc("PUT /api/integrations/feishu/config", d.requirePermStepUp("system.write", d.requireSuperAdmin(d.handleFeishuPutConfig)))
 	mux.HandleFunc("GET /api/integrations/feishu/status", d.requireAuth(d.handleFeishuStatus))
 	mux.HandleFunc("POST /api/integrations/feishu/test-message", d.requirePerm("system.write", d.onlyAll("system.write", d.handleFeishuTestMessage)))
-	mux.HandleFunc("GET /api/integrations/feishu/bindings", d.requirePerm("employee.read", d.handleListFeishuBindings))
-	mux.HandleFunc("POST /api/integrations/feishu/bindings", d.requirePerm("employee.write", d.handleFeishuBinding))
-	mux.HandleFunc("PUT /api/integrations/feishu/bindings", d.requirePerm("employee.write", d.handleFeishuBinding))
-	mux.HandleFunc("DELETE /api/integrations/feishu/bindings", d.requirePerm("employee.write", d.handleDeleteFeishuBinding))
+	mux.HandleFunc("GET /api/integrations/feishu/bindings", d.requireEmployeeAccess("employee.read", d.handleListFeishuBindings))
+	mux.HandleFunc("POST /api/integrations/feishu/bindings", d.requireEmployeeAccess("employee.write", d.handleFeishuBinding))
+	mux.HandleFunc("PUT /api/integrations/feishu/bindings", d.requireEmployeeAccess("employee.write", d.handleFeishuBinding))
+	mux.HandleFunc("DELETE /api/integrations/feishu/bindings", d.requireEmployeeAccess("employee.write", d.handleDeleteFeishuBinding))
 	mux.HandleFunc("POST /api/integrations/feishu/events", d.handleFeishuEvents) // 公开 Webhook
 
 	// 工作流MCP
@@ -255,7 +255,12 @@ func NewRouter(d Deps) http.Handler {
 	mux.HandleFunc("DELETE /api/mcp-tokens/{id}", d.requirePerm("workflow.grant", d.handleRevokeMCPToken))
 
 	// 多用户 MCP Server、凭证库与员工绑定管理 (§5, §6, §7)
-	mux.HandleFunc("GET /api/mcp-servers", d.requirePerm("workflow.read", d.handleListMCPServers))
+	mux.HandleFunc("GET /api/mcp-servers", d.requireMCPSession(d.handleListMCPServers))
+	mux.HandleFunc("GET /api/me/mcp-roles", d.requireMCPSession(d.handleRoleOptions))
+	mux.HandleFunc("GET /api/me/role-options", d.requireMCPSession(d.handleRoleOptions))
+	mux.HandleFunc("GET /api/me/mcp-export-options", d.requireExternalMCPSession(d.handlePersonalMCPExportOptions))
+	mux.HandleFunc("POST /api/me/mcp-export", d.requireExternalMCPSession(d.handleExportMCPServers))
+	mux.HandleFunc("POST /api/me/mcp-credentials", d.requireExternalMCPSession(d.handleCreatePersonalMCPCredential))
 	mux.HandleFunc("POST /api/mcp-servers/export", d.requirePerm("workflow.grant", d.onlyAll("workflow.grant", d.handleExportMCPServers)))
 	mux.HandleFunc("GET /api/mcp-servers/export-tokens", d.requireExternalMCPSession(d.handleListMCPExportTokens))
 	mux.HandleFunc("GET /api/me/mcp-policy", d.requireExternalMCPSession(d.handleGetExternalMCPPolicy))
@@ -264,12 +269,13 @@ func NewRouter(d Deps) http.Handler {
 	mux.HandleFunc("DELETE /api/me/mcp-tokens/{id}", d.requireExternalMCPSession(d.handleRevokeOwnExternalMCPToken))
 	mux.HandleFunc("GET /api/users/{id}/mcp-policy", d.requireExternalMCPSession(d.handleGetExternalMCPPolicy))
 	mux.HandleFunc("PUT /api/users/{id}/mcp-policy", d.requireExternalMCPSession(d.handleSetExternalMCPPolicy))
-	mux.HandleFunc("POST /api/mcp-servers", d.requirePerm("workflow.write", d.onlyAll("workflow.write", d.handleCreateMCPServer)))
-	mux.HandleFunc("GET /api/mcp-servers/{id}", d.requirePerm("workflow.read", d.handleGetMCPServer))
-	mux.HandleFunc("PUT /api/mcp-servers/{id}", d.requirePerm("workflow.write", d.onlyAll("workflow.write", d.handleUpdateMCPServer)))
-	mux.HandleFunc("DELETE /api/mcp-servers/{id}", d.requirePerm("workflow.delete", d.onlyAll("workflow.delete", d.handleDeleteMCPServer)))
+	mux.HandleFunc("POST /api/mcp-servers", d.requirePerm("mcp.create", d.handleCreateMCPServer))
+	mux.HandleFunc("GET /api/mcp-servers/{id}", d.requireMCPSession(d.handleGetMCPServer))
+	mux.HandleFunc("PUT /api/mcp-servers/{id}", d.requireMCPSession(d.handleUpdateMCPServer))
+	mux.HandleFunc("DELETE /api/mcp-servers/{id}", d.requireMCPSession(d.handleDeleteMCPServer))
 
 	mux.HandleFunc("GET /api/credentials", d.requirePerm("workflow.read", d.handleListCredentials))
+	mux.HandleFunc("GET /api/credentials/duplicates", d.requirePerm("workflow.read", d.handleCredentialDuplicates))
 	mux.HandleFunc("POST /api/credentials", d.requirePerm("workflow.write", d.handleCreateCredential))
 	mux.HandleFunc("GET /api/credentials/{id}", d.requirePerm("workflow.read", d.handleGetCredential))
 	mux.HandleFunc("PUT /api/credentials/{id}", d.requirePerm("workflow.write", d.handleUpdateCredential))
@@ -301,6 +307,7 @@ func NewRouter(d Deps) http.Handler {
 	mux.HandleFunc("GET /api/automations/{id}/calendar-items", d.requirePerm("automation.read", d.handleListCalendarItems))
 	mux.HandleFunc("PUT /api/automations/{id}/calendar-items", d.requirePerm("automation.write", d.handlePutCalendarItems))
 	mux.HandleFunc("GET /api/automations/{id}/runs", d.requirePerm("automation.read", d.handleListAutomationRuns))
+	mux.HandleFunc("POST /api/automations/{id}/run", d.requirePerm("automation.write", d.handleRunAutomation))
 	mux.HandleFunc("POST /api/automations/{id}/rotate-secrets", d.requirePermStepUp("automation.write", d.handleRotateAutomationSecrets))
 	mux.HandleFunc("POST /api/automations/tick", d.requirePerm("automation.write", d.onlyAll("automation.write", d.handleAutomationTick)))
 	mux.HandleFunc("POST /api/integrations/automation/hooks/{path_token}", d.handleAutomationWebhook)
@@ -1550,12 +1557,7 @@ func (d Deps) handleJobTransition(w http.ResponseWriter, r *http.Request, sess *
 		writeErr(w, http.StatusConflict, err.Error())
 		return
 	}
-	if d.Notify != nil {
-		_ = d.Notify.OnJobTerminal(r.Context(), j)
-	}
-	if d.Automation != nil {
-		d.Automation.OnJobTerminal(r.Context(), j)
-	}
+	_ = d.Notify.DispatchTerminal(r.Context(), j, d.Automation)
 	if d.Scheduler != nil && j.WorkstationID != "" {
 		d.Scheduler.Release(j.WorkstationID)
 	}
@@ -1582,12 +1584,7 @@ func (d Deps) handleCancelJob(w http.ResponseWriter, r *http.Request, sess *auth
 		writeErr(w, http.StatusConflict, err.Error())
 		return
 	}
-	if d.Notify != nil {
-		_ = d.Notify.OnJobTerminal(r.Context(), j)
-	}
-	if d.Automation != nil {
-		d.Automation.OnJobTerminal(r.Context(), j)
-	}
+	_ = d.Notify.DispatchTerminal(r.Context(), j, d.Automation)
 	writeJSON(w, http.StatusOK, j)
 }
 
@@ -1744,6 +1741,15 @@ func (d Deps) requireAuth(next authed) http.HandlerFunc {
 }
 
 func (d Deps) requirePerm(code string, next authed) http.HandlerFunc {
+	return d.requireScopedPermission(code, false, next)
+}
+
+// 员工档案和飞书绑定支持本人自助，处理函数仍须逐一校验员工归属。
+func (d Deps) requireEmployeeAccess(code string, next authed) http.HandlerFunc {
+	return d.requireScopedPermission(code, true, next)
+}
+
+func (d Deps) requireScopedPermission(code string, allowOwner bool, next authed) http.HandlerFunc {
 	// 上层 AuthZ 管道：鉴权 → 权限码 → Scope 注入 → 业务 handler（§18/§46）
 	return d.requireAuth(func(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
 		if sess.MFARequired && (!sess.MFAAuthenticated || d.Approvals == nil || !d.Approvals.TOTPEnabled(r.Context(), sess.UserID)) {
@@ -1757,6 +1763,9 @@ func (d Deps) requirePerm(code string, next authed) http.HandlerFunc {
 		}
 		az := toAuthzGrants(grants)
 		scope := authz.Resolve(az, code)
+		if scope == authz.ScopeNONE && allowOwner {
+			scope = authz.ScopeOWN
+		}
 		if scope == authz.ScopeNONE {
 			writeErr(w, 403, "权限不足")
 			return

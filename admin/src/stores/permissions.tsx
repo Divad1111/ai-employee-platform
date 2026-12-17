@@ -1,13 +1,13 @@
 /**
  * 当前登录用户权限（来自 /auth/me）
  */
-import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { apiGet } from '../api/client'
 import { getUser, setSession, type SessionUser } from '../stores/session'
 
 type PermContextValue = {
   user: SessionUser | null
-  /** null = 加载中 */
+  refreshPermissions: () => void
   ready: boolean
   roles: string[]
   /** 权限码集合；含 * 表示超级管理员 */
@@ -22,6 +22,7 @@ type PermContextValue = {
 const PermContext = createContext<PermContextValue>({
   user: null,
   ready: false,
+  refreshPermissions: () => {},
   roles: [],
   perms: new Set(),
   can: () => false,
@@ -29,18 +30,9 @@ const PermContext = createContext<PermContextValue>({
   canAll: () => false,
 })
 
-function buildPermSet(permissions: Array<{ name: string; scope?: string }> | undefined, roles: string[]) {
-  const s = new Set<string>()
-  for (const p of permissions || []) {
-    if (p?.name) s.add(p.name)
-  }
-  if (s.has('*') || roles.includes('SUPER_ADMIN')) {
-    s.add('*')
-  }
-  return s
-}
-
 export function PermissionProvider({ children }: { children: ReactNode }) {
+  const [revision, setRevision] = useState(0)
+  const refreshPermissions = useCallback(() => setRevision(value => value + 1), [])
   const [user, setUser] = useState<SessionUser | null>(() => getUser())
   const [ready, setReady] = useState(false)
   const [roles, setRoles] = useState<string[]>(() => getUser()?.roles || [])
@@ -52,30 +44,33 @@ export function PermissionProvider({ children }: { children: ReactNode }) {
     apiGet<SessionUser & { permissions?: Array<{ name: string; scope?: string }> }>('/auth/me')
       .then((me) => {
         if (cancelled) return
-        const r = me.roles || getUser()?.roles || []
+        const r = me.roles || []
         const currentUser = { id: me.id, username: me.username, roles: r }
         setSession(currentUser)
         setUser(currentUser)
         setRoles(r)
-        setPerms(buildPermSet(me.permissions, r))
         const next: Record<string, string> = {}
         for (const p of me.permissions || []) {
-          if (p?.name) next[p.name] = (p.scope || '').toUpperCase()
+          const scope = p?.scope?.toUpperCase()
+          if (!p?.name || !scope || !['ALL', 'OWN', 'ASSIGNED'].includes(scope)) continue
+          if (p.name === '*' && scope !== 'ALL') continue
+          if (next[p.name] !== 'ALL') next[p.name] = scope
         }
+        setPerms(new Set(Object.keys(next)))
         setScopes(next)
         setReady(true)
       })
       .catch(() => {
         if (cancelled) return
-        const r = getUser()?.roles || []
-        setRoles(r)
-        setPerms(buildPermSet([], r))
+        setRoles([])
+        setPerms(new Set())
+        setScopes({})
         setReady(true)
       })
     return () => {
       cancelled = true
     }
-  }, [])
+  }, [revision])
 
   const value = useMemo<PermContextValue>(() => {
     const can = (...codes: string[]) => {
@@ -93,9 +88,11 @@ export function PermissionProvider({ children }: { children: ReactNode }) {
       if (perms.has('*')) return true
       return scopes[code] === 'ALL'
     }
-    return { user, ready, roles, perms, can, canAny, canAll }
-  }, [user, ready, roles, perms, scopes])
+    return { user, ready, roles, perms, can, canAny, canAll, refreshPermissions }
+  }, [user, ready, roles, perms, scopes, refreshPermissions])
 
+  // 刷新后先等待 /auth/me 校验会话，避免提前挂载业务页面。
+  if (!ready) return <p role="status">正在验证登录状态…</p>
   return <PermContext.Provider value={value}>{children}</PermContext.Provider>
 }
 

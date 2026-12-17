@@ -16,7 +16,10 @@ func TestDispatchFollowsLinkedCredentialChanges(t *testing.T) {
 	ctx := context.Background()
 	vault, _ := secret.NewMemoryVault()
 	svc := mcp.NewService(mcp.NewMemoryStore(), secret.NewManager(vault, secret.NewMemoryBindings(), nil))
-	srv, err := svc.CreateServer(ctx, mcp.CreateServerInput{Name: "external", Transport: "http", Endpoint: "https://example.test/mcp"})
+	svc.ResolvePrincipal = func(_ context.Context, id string) (mcp.Principal, error) {
+		return mcp.Principal{UserID: id, ManageOwn: true}, nil
+	}
+	srv, err := svc.CreateServer(ctx, mcp.CreateServerInput{CreatedBy: "user", Name: "external", Transport: "http", Endpoint: "https://example.test/mcp"})
 	if err != nil {
 		t.Fatal(err)
 	}

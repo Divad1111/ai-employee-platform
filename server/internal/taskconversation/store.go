@@ -28,6 +28,7 @@ type Conversation struct {
 	ChatID          string    `json:"chat_id"`
 	CurrentJobID    string    `json:"current_job_id"`
 	CardMessageID   string    `json:"card_message_id,omitempty"`
+	CardExpired     bool      `json:"-"`
 	Status          string    `json:"status"`
 	StatusReason    string    `json:"status_reason,omitempty"` // 渲染时从任务时间线读取，不单独持久化。
 	CreatedAt       time.Time `json:"created_at"`
@@ -66,6 +67,7 @@ type Store interface {
 	SessionMessages(context.Context, string, int64) ([]Message, error)
 	SetRuntime(context.Context, string, string, string, int64) error
 	SetCardMessageID(context.Context, string, string) error
+	MarkCardExpired(context.Context, string, string) error
 	SetTurnStatus(context.Context, string, string) error
 	AppendDelta(context.Context, string, string, uint64, string) error
 	AppendActivity(context.Context, string, string, uint64, string) error
@@ -292,8 +294,20 @@ func (m *MemoryStore) SetCardMessageID(_ context.Context, id, messageID string) 
 	if c == nil {
 		return ErrNotFound
 	}
-	c.CardMessageID = messageID
+	if c.CardMessageID != messageID {
+		c.CardExpired = false
+		c.CardMessageID = messageID
+	}
 	c.UpdatedAt = time.Now().UTC()
+	return nil
+}
+
+func (m *MemoryStore) MarkCardExpired(_ context.Context, id, messageID string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if c := m.convs[id]; c != nil && c.CardMessageID == messageID {
+		c.CardExpired = true
+	}
 	return nil
 }
 

@@ -24,6 +24,9 @@ func testService(t *testing.T, h http.HandlerFunc) *Service {
 		t.Fatal(err)
 	}
 	s := NewService(NewMemoryStore(), secret.NewManager(vault, secret.NewMemoryBindings(), nil))
+	// This helper also exercises pre-upgrade, per-user targets. Public
+	// integration tests opt back into the production setting.
+	s.PublicSources = false
 	s.UserActive = func(_ context.Context, owner string) bool { return owner == "alice" || owner == "bob" }
 	if h != nil {
 		server := httptest.NewServer(h)

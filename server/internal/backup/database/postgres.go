@@ -1,6 +1,7 @@
 package database
 
 import (
+	"bufio"
 	"context"
 	"database/sql"
 	"encoding/hex"
@@ -47,157 +48,21 @@ type SeqDump struct {
 	LastValue int64  `json:"last_value"`
 }
 
-// Backup 启动只读快照事务导出所有 public 用户表
-func (p *PostgresProvider) Backup(ctx context.Context, output io.Writer) error {
-	if p.db == nil {
-		return fmt.Errorf("数据库连接不可用")
-	}
-
-	tx, err := p.db.BeginTx(ctx, &sql.TxOptions{
-		Isolation: sql.LevelRepeatableRead,
-		ReadOnly:  true,
-	})
-	if err != nil {
-		return fmt.Errorf("启动快照事务失败: %w", err)
-	}
-	defer tx.Rollback()
-
-	// 1. 获取所有 public 表
-	rows, err := tx.QueryContext(ctx, `
-		SELECT table_name 
-		FROM information_schema.tables 
-		WHERE table_schema = 'public' 
-		  AND table_type = 'BASE TABLE'
-		ORDER BY table_name ASC;
-	`)
-	if err != nil {
-		return fmt.Errorf("查询数据库表列表失败: %w", err)
-	}
-	defer rows.Close()
-
-	var tableNames []string
-	for rows.Next() {
-		var name string
-		if err := rows.Scan(&name); err != nil {
-			return err
-		}
-		// 备份表排除 backup_runs / backup_run_destinations / backup_restore_jobs
-		// 防止恢复旧快照时抹除当前正在执行的任务状态、容灾历史及恢复前刚创建的应急快照
-		if name == "backup_runs" || name == "backup_run_destinations" || name == "backup_restore_jobs" {
-			continue
-		}
-		tableNames = append(tableNames, name)
-	}
-	rows.Close()
-
-	dump := DatabaseDump{
-		FormatVersion: 1,
-		Tables:        make([]TableDump, 0, len(tableNames)),
-	}
-
-	// 2. 依次导出每张表
-	for _, tName := range tableNames {
-		tDump, err := p.dumpTable(ctx, tx, tName)
-		if err != nil {
-			return fmt.Errorf("导出表 %s 失败: %w", tName, err)
-		}
-		dump.Tables = append(dump.Tables, *tDump)
-	}
-
-	// 3. 导出序列当前值（若有）
-	seqRows, err := tx.QueryContext(ctx, `
-		SELECT sequence_name 
-		FROM information_schema.sequences 
-		WHERE sequence_schema = 'public';
-	`)
-	if err == nil {
-		defer seqRows.Close()
-		for seqRows.Next() {
-			var sName string
-			if err := seqRows.Scan(&sName); err == nil {
-				var val int64
-				q := fmt.Sprintf(`SELECT last_value FROM %q`, sName)
-				if err := tx.QueryRowContext(ctx, q).Scan(&val); err == nil {
-					dump.Sequences = append(dump.Sequences, SeqDump{Name: sName, LastValue: val})
-				}
-			}
-		}
-		seqRows.Close()
-	}
-
-	enc := json.NewEncoder(output)
-	return enc.Encode(&dump)
-}
-
-func (p *PostgresProvider) dumpTable(ctx context.Context, tx *sql.Tx, tableName string) (*TableDump, error) {
-	query := fmt.Sprintf(`SELECT * FROM %q`, tableName)
-	rows, err := tx.QueryContext(ctx, query)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	colTypes, err := rows.ColumnTypes()
-	if err != nil {
-		return nil, err
-	}
-
-	cols := make([]string, len(colTypes))
-	typeNames := make([]string, len(colTypes))
-	for i, ct := range colTypes {
-		cols[i] = ct.Name()
-		typeNames[i] = strings.ToUpper(ct.DatabaseTypeName())
-	}
-
-	td := &TableDump{
-		Name:        tableName,
-		Columns:     cols,
-		ColumnTypes: typeNames,
-		Rows:        make([][]any, 0),
-	}
-
-	for rows.Next() {
-		colVals := make([]any, len(cols))
-		colPointers := make([]any, len(cols))
-		for i := range colVals {
-			colPointers[i] = &colVals[i]
-		}
-		if err := rows.Scan(colPointers...); err != nil {
-			return nil, err
-		}
-
-		// 格式化处理字节数组与类型转换
-		row := make([]any, len(cols))
-		for i, val := range colVals {
-			if val == nil {
-				row[i] = nil
-				continue
-			}
-			switch v := val.(type) {
-			case []byte:
-				// 若为 BYTEA 二进制列，以标准 PostgreSQL 十六进制字面量 "\x..." 存储
-				// 避免普通字符串转换导致非 UTF-8 乱码或还原时报 22P02 语法错误
-				if typeNames[i] == "BYTEA" {
-					row[i] = "\\x" + hex.EncodeToString(v)
-				} else {
-					row[i] = string(v)
-				}
-			default:
-				row[i] = v
-			}
-		}
-		td.Rows = append(td.Rows, row)
-	}
-
-	return td, rows.Err()
-}
-
-// Restore 原子恢复数据库
+// Restore 兼容旧版 JSON 快照。
 func (p *PostgresProvider) Restore(ctx context.Context, input io.Reader) error {
 	if p.db == nil {
 		return fmt.Errorf("数据库连接不可用")
 	}
-
+	r := bufio.NewReaderSize(input, 256<<10)
+	magic, err := r.Peek(len(copyMagic))
+	if err != nil {
+		return err
+	}
+	if string(magic) == copyMagic {
+		r.Discard(len(copyMagic))
+		return p.restoreCopy(ctx, r)
+	}
+	input = io.LimitReader(r, 128<<20)
 	var dump DatabaseDump
 	if err := json.NewDecoder(input).Decode(&dump); err != nil {
 		return fmt.Errorf("解析数据库备份快照失败: %w", err)
@@ -210,23 +75,8 @@ func (p *PostgresProvider) Restore(ctx context.Context, input io.Reader) error {
 	defer tx.Rollback()
 
 	// 禁用外键约束与触发器，允许按任意表序还原
-	if _, err := tx.ExecContext(ctx, "SET session_replication_role = 'replica';"); err != nil {
+	if _, err := tx.ExecContext(ctx, "SET LOCAL session_replication_role = 'replica';"); err != nil {
 		return fmt.Errorf("设置 session_replication_role 失败: %w", err)
-	}
-
-	// 1. 先一次性清空所有待还原表，避免在还原过程中单独 TRUNCATE CASCADE 级联冲刷掉已还原的子表数据
-	var tablesToTruncate []string
-	for _, td := range dump.Tables {
-		if td.Name == "backup_runs" || td.Name == "backup_run_destinations" || td.Name == "backup_restore_jobs" {
-			continue
-		}
-		tablesToTruncate = append(tablesToTruncate, fmt.Sprintf("%q", td.Name))
-	}
-	if len(tablesToTruncate) > 0 {
-		truncateSQL := fmt.Sprintf("TRUNCATE TABLE %s CASCADE;", strings.Join(tablesToTruncate, ", "))
-		if _, err := tx.ExecContext(ctx, truncateSQL); err != nil {
-			return fmt.Errorf("清空待还原表失败: %w", err)
-		}
 	}
 
 	for _, td := range dump.Tables {
@@ -235,6 +85,9 @@ func (p *PostgresProvider) Restore(ctx context.Context, input io.Reader) error {
 			continue
 		}
 
+		if _, err := tx.ExecContext(ctx, "DELETE FROM ONLY "+publicName(td.Name)); err != nil {
+			return err
+		}
 		if len(td.Rows) == 0 {
 			continue
 		}
@@ -307,13 +160,9 @@ func (p *PostgresProvider) Restore(ctx context.Context, input io.Reader) error {
 
 	// 还原序列当前值
 	for _, seq := range dump.Sequences {
-		q := fmt.Sprintf(`SELECT setval(%q, %d, true);`, seq.Name, seq.LastValue)
-		_, _ = tx.ExecContext(ctx, q)
-	}
-
-	// 恢复外键约束
-	if _, err := tx.ExecContext(ctx, "SET session_replication_role = 'origin';"); err != nil {
-		return fmt.Errorf("重置 session_replication_role 失败: %w", err)
+		if _, err := tx.ExecContext(ctx, "SELECT setval($1::regclass,$2,true)", publicName(seq.Name), seq.LastValue); err != nil {
+			return err
+		}
 	}
 
 	return tx.Commit()

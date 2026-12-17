@@ -2,7 +2,7 @@ package backup
 
 import (
 	"archive/tar"
-	"bytes"
+	"bufio"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/ai-employee-platform/server/internal/backup/database"
+	"github.com/ai-employee-platform/server/internal/backup/internal/disk"
 	"github.com/klauspost/compress/zstd"
 )
 
@@ -32,6 +33,7 @@ type SnapshotConfig struct {
 	EncryptionEnabled bool // 是否加密开关
 	EncryptionKeyVer  int
 	Crypto            *CryptoManager
+	Progress          func(stage string, done, total int64)
 }
 
 // SnapshotResult 打包完成结果
@@ -55,6 +57,11 @@ func CreateSnapshot(ctx context.Context, cfg SnapshotConfig) (*SnapshotResult, e
 	}
 	defer os.RemoveAll(stageDir) // 最终清理临时暂存目录
 
+	report := cfg.Progress
+	if report == nil {
+		report = func(string, int64, int64) {}
+	}
+	report("DATABASE", 0, 0)
 	var manifestFiles []ManifestFile
 
 	// 1. 导出数据库
@@ -65,18 +72,24 @@ func CreateSnapshot(ctx context.Context, cfg SnapshotConfig) (*SnapshotResult, e
 	if err != nil {
 		return nil, fmt.Errorf("创建数据库转储文件失败: %w", err)
 	}
-	if cfg.DBProvider != nil {
-		if err := cfg.DBProvider.Backup(ctx, dbFile); err != nil {
-			_ = dbFile.Close()
-			return nil, fmt.Errorf("导出数据库快照失败: %w", err)
-		}
+	dbHash := sha256.New()
+	dump := &boundedWriter{io.MultiWriter(disk.NewWriter(dbFile), dbHash), maxDatabaseBytes}
+	if provider, ok := cfg.DBProvider.(interface {
+		BackupWithProgress(context.Context, io.Writer, func(int64, int64)) error
+	}); ok {
+		err = provider.BackupWithProgress(ctx, dump, func(done, total int64) { report("DATABASE", done, total) })
+	} else if cfg.DBProvider != nil {
+		err = cfg.DBProvider.Backup(ctx, dump)
 	}
-	_ = dbFile.Close()
-
-	if mf, err := recordFileManifest(stageDir, dbDumpPath); err == nil {
-		manifestFiles = append(manifestFiles, mf)
+	closeErr := dbFile.Close()
+	if err != nil {
+		return nil, fmt.Errorf("导出数据库快照失败: %w", err)
 	}
-
+	if closeErr != nil {
+		return nil, closeErr
+	}
+	manifestFiles = append(manifestFiles, ManifestFile{Path: databasePath, Size: maxDatabaseBytes - dump.remaining, SHA256: hex.EncodeToString(dbHash.Sum(nil))})
+	report("FILES", 0, 0)
 	// 2. 复制 CA 目录
 	if cfg.CADir != "" {
 		caFiles, err := copyDirIntoStage(cfg.CADir, filepath.Join(stageDir, "ca"), stageDir)
@@ -136,14 +149,49 @@ func CreateSnapshot(ctx context.Context, cfg SnapshotConfig) (*SnapshotResult, e
 	if err != nil {
 		return nil, fmt.Errorf("序列化 Manifest 失败: %w", err)
 	}
+	if len(manifestBytes) > 2<<20 {
+		return nil, fmt.Errorf("备份清单过大")
+	}
 	manifestPath := filepath.Join(stageDir, "manifest.json")
 	if err := os.WriteFile(manifestPath, manifestBytes, 0o600); err != nil {
 		return nil, fmt.Errorf("写入 Manifest 失败: %w", err)
 	}
 
 	// 6. 打包为 Tar 流并使用 Zstd 压缩
-	tarBuf := new(bytes.Buffer)
-	zstdWriter, err := zstd.NewWriter(&boundedWriter{tarBuf, MaxArtifactBytes}, zstd.WithEncoderLevel(zstd.SpeedDefault))
+	total := int64(len(manifestBytes))
+	for _, mf := range manifestFiles {
+		total += mf.Size
+	}
+	packed := &meter{ctx: ctx, report: func(n int64) { report("PACKAGING", n, total) }}
+	report("PACKAGING", 0, total)
+	finalArtifactPath := filepath.Join(cfg.WorkDir, cfg.BackupID+".backup")
+	outFile, err := os.OpenFile(finalArtifactPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		return nil, fmt.Errorf("创建备份产物文件失败: %w", err)
+	}
+	complete := false
+	defer func() {
+		if !complete {
+			outFile.Close()
+			os.Remove(finalArtifactPath)
+		}
+	}()
+	hasher := sha256.New()
+	buf := bufio.NewWriterSize(disk.NewWriter(outFile), 256<<10)
+	target := &boundedWriter{io.MultiWriter(buf, hasher), maxStreamBytes}
+	var stream io.Writer = target
+	finish := func() error { return nil }
+	if cfg.EncryptionEnabled {
+		crypto := cfg.Crypto
+		if crypto == nil {
+			crypto = NewCryptoManager("")
+		}
+		stream, finish, err = crypto.encryptStream(target, cfg.EncryptionKeyVer)
+		if err != nil {
+			return nil, err
+		}
+	}
+	zstdWriter, err := zstd.NewWriter(stream, zstd.WithEncoderConcurrency(1), zstd.WithEncoderLevel(zstd.SpeedDefault))
 	if err != nil {
 		return nil, fmt.Errorf("初始化 Zstd 压缩器失败: %w", err)
 	}
@@ -158,9 +206,11 @@ func CreateSnapshot(ctx context.Context, cfg SnapshotConfig) (*SnapshotResult, e
 		if !info.Mode().IsRegular() {
 			return fmt.Errorf("备份只支持普通文件")
 		}
-		expanded += info.Size()
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		fileCount++
-		if expanded > MaxExpandedBytes || info.Size() > MaxArtifactBytes || fileCount > MaxArchiveFiles {
+		if fileCount > MaxArchiveFiles {
 			return fmt.Errorf("快照超过安全容量或文件数量上限")
 		}
 		rel, err := filepath.Rel(stageDir, path)
@@ -169,6 +219,9 @@ func CreateSnapshot(ctx context.Context, cfg SnapshotConfig) (*SnapshotResult, e
 		}
 		rel = strings.ReplaceAll(rel, "\\", "/")
 
+		if err := checkSize(rel, info.Size(), &expanded); err != nil {
+			return err
+		}
 		hdr, err := tar.FileInfoHeader(info, "")
 		if err != nil {
 			return err
@@ -183,7 +236,7 @@ func CreateSnapshot(ctx context.Context, cfg SnapshotConfig) (*SnapshotResult, e
 			return err
 		}
 		defer f.Close()
-		_, err = io.Copy(tarWriter, f)
+		_, err = io.Copy(io.MultiWriter(tarWriter, packed), f)
 		return err
 	})
 	if err != nil {
@@ -197,28 +250,17 @@ func CreateSnapshot(ctx context.Context, cfg SnapshotConfig) (*SnapshotResult, e
 		return nil, err
 	}
 
-	// 7. 写入最终输出文件（经过条件加密）
-	finalArtifactPath := filepath.Join(cfg.WorkDir, cfg.BackupID+".backup")
-	outFile, err := os.OpenFile(finalArtifactPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
-	if err != nil {
-		return nil, fmt.Errorf("创建备份产物文件失败: %w", err)
+	if err = finish(); err != nil {
+		return nil, err
 	}
-	defer outFile.Close()
-
-	hasher := sha256.New()
-	mw := io.MultiWriter(outFile, hasher)
-
-	crypto := cfg.Crypto
-	if crypto == nil {
-		crypto = NewCryptoManager("")
+	if err = buf.Flush(); err != nil {
+		return nil, err
 	}
-
-	written, err := crypto.EncryptArtifact(mw, tarBuf, cfg.EncryptionEnabled, cfg.EncryptionKeyVer)
-	if err != nil {
-		_ = os.Remove(finalArtifactPath)
-		return nil, fmt.Errorf("加密/写入产物失败: %w", err)
+	if err = outFile.Close(); err != nil {
+		return nil, err
 	}
-
+	complete = true
+	written := maxStreamBytes - target.remaining
 	checksum := hex.EncodeToString(hasher.Sum(nil))
 
 	return &SnapshotResult{
@@ -228,28 +270,6 @@ func CreateSnapshot(ctx context.Context, cfg SnapshotConfig) (*SnapshotResult, e
 		FileCount:    len(manifestFiles) + 1, // 加上 manifest.json 本身
 		Checksum:     checksum,
 		Manifest:     manifest,
-	}, nil
-}
-
-func recordFileManifest(stageDir, filePath string) (ManifestFile, error) {
-	info, err := os.Stat(filePath)
-	if err != nil {
-		return ManifestFile{}, err
-	}
-	f, err := os.Open(filePath)
-	if err != nil {
-		return ManifestFile{}, err
-	}
-	defer f.Close()
-
-	h := sha256.New()
-	_, _ = io.Copy(h, f)
-
-	rel, _ := filepath.Rel(stageDir, filePath)
-	return ManifestFile{
-		Path:   strings.ReplaceAll(rel, "\\", "/"),
-		Size:   info.Size(),
-		SHA256: hex.EncodeToString(h.Sum(nil)),
 	}, nil
 }
 

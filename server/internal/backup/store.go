@@ -12,9 +12,10 @@ import (
 )
 
 var (
+	ErrRunCreate         = errors.New("无法创建备份记录，请检查数据库服务及迁移状态")
 	ErrNotFound          = errors.New("记录不存在")
 	ErrDestinationInUse  = errors.New("该存储目标正被备份策略使用，无法直接删除")
-	ErrPolicyAlreadyBusy = errors.New("该策略当前已有正在运行的备份任务，请勿重复执行")
+	ErrPolicyAlreadyBusy = errors.New("已有正在运行的备份任务，请勿重复执行")
 )
 
 // Store 备份模块数据库仓储接口
@@ -38,6 +39,8 @@ type Store interface {
 
 	// Runs
 	CreateRun(ctx context.Context, r *BackupRun) error
+	SaveProgress(ctx context.Context, id string, p RunProgress) error
+	RecoverInterrupted(ctx context.Context) error
 	GetRun(ctx context.Context, id string) (*BackupRun, error)
 	GetRunByBackupID(ctx context.Context, backupID string) (*BackupRun, error)
 	UpdateRun(ctx context.Context, r *BackupRun) error
@@ -481,7 +484,7 @@ func (s *PostgresStore) GetRun(ctx context.Context, id string) (*BackupRun, erro
 		SELECT id, policy_id, policy_name, backup_id, scope, status, trigger_type,
 		       started_at, completed_at, duration_ms, artifact_size, file_count,
 		       checksum, manifest_json, error_code, error_message,
-		       created_by, created_at, updated_at
+		       created_by, created_at, updated_at, COALESCE(progress,'null'::jsonb)
 		FROM backup_runs WHERE id = $1;
 	`
 	var r BackupRun
@@ -489,7 +492,7 @@ func (s *PostgresStore) GetRun(ctx context.Context, id string) (*BackupRun, erro
 		&r.ID, &r.PolicyID, &r.PolicyName, &r.BackupID, &r.Scope, &r.Status, &r.TriggerType,
 		&r.StartedAt, &r.CompletedAt, &r.DurationMS, &r.ArtifactSize, &r.FileCount,
 		&r.Checksum, &r.ManifestJSON, &r.ErrorCode, &r.ErrorMessage,
-		&r.CreatedBy, &r.CreatedAt, &r.UpdatedAt,
+		&r.CreatedBy, &r.CreatedAt, &r.UpdatedAt, &r.Progress,
 	)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -508,7 +511,7 @@ func (s *PostgresStore) GetRunByBackupID(ctx context.Context, backupID string) (
 		SELECT id, policy_id, policy_name, backup_id, scope, status, trigger_type,
 		       started_at, completed_at, duration_ms, artifact_size, file_count,
 		       checksum, manifest_json, error_code, error_message,
-		       created_by, created_at, updated_at
+		       created_by, created_at, updated_at, COALESCE(progress,'null'::jsonb)
 		FROM backup_runs WHERE backup_id = $1;
 	`
 	var r BackupRun
@@ -516,7 +519,7 @@ func (s *PostgresStore) GetRunByBackupID(ctx context.Context, backupID string) (
 		&r.ID, &r.PolicyID, &r.PolicyName, &r.BackupID, &r.Scope, &r.Status, &r.TriggerType,
 		&r.StartedAt, &r.CompletedAt, &r.DurationMS, &r.ArtifactSize, &r.FileCount,
 		&r.Checksum, &r.ManifestJSON, &r.ErrorCode, &r.ErrorMessage,
-		&r.CreatedBy, &r.CreatedAt, &r.UpdatedAt,
+		&r.CreatedBy, &r.CreatedAt, &r.UpdatedAt, &r.Progress,
 	)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -543,6 +546,7 @@ func (s *PostgresStore) UpdateRun(ctx context.Context, r *BackupRun) error {
 			manifest_json = $9,
 			error_code = $10,
 			error_message = $11,
+			progress = NULL,
 			updated_at = NOW()
 		WHERE id = $1;
 	`
@@ -606,7 +610,7 @@ func (s *PostgresStore) ListRuns(ctx context.Context, limit, offset int, status,
 		SELECT id, policy_id, policy_name, backup_id, scope, status, trigger_type,
 		       started_at, completed_at, duration_ms, artifact_size, file_count,
 		       checksum, manifest_json, error_code, error_message,
-		       created_by, created_at, updated_at
+		       created_by, created_at, updated_at, COALESCE(progress,'null'::jsonb)
 		FROM backup_runs
 		%s
 		ORDER BY created_at DESC
@@ -627,7 +631,7 @@ func (s *PostgresStore) ListRuns(ctx context.Context, limit, offset int, status,
 			&r.ID, &r.PolicyID, &r.PolicyName, &r.BackupID, &r.Scope, &r.Status, &r.TriggerType,
 			&r.StartedAt, &r.CompletedAt, &r.DurationMS, &r.ArtifactSize, &r.FileCount,
 			&r.Checksum, &r.ManifestJSON, &r.ErrorCode, &r.ErrorMessage,
-			&r.CreatedBy, &r.CreatedAt, &r.UpdatedAt,
+			&r.CreatedBy, &r.CreatedAt, &r.UpdatedAt, &r.Progress,
 		); err != nil {
 			return nil, 0, err
 		}

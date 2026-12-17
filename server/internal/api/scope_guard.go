@@ -57,8 +57,11 @@ func (d Deps) canWriteWorkspace(r *http.Request, sess *auth.Session, ws *workspa
 	if ws == nil || sess == nil {
 		return false
 	}
-	if d.scopeAll(r, sess, "workspace.write") {
+	switch d.resolveScope(r.Context(), sess, "workspace.write") {
+	case authz.ScopeALL:
 		return true
+	case authz.ScopeNONE:
+		return false
 	}
 	if ws.OwnerUserID != "" {
 		return ws.OwnerUserID == sess.UserID

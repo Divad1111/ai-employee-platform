@@ -15,12 +15,16 @@ import (
 	"github.com/ai-employee-platform/server/internal/secret"
 )
 
-func (d Deps) handleFeishuGetConfig(w http.ResponseWriter, _ *http.Request, _ *auth.Session) {
+func (d Deps) handleFeishuGetConfig(w http.ResponseWriter, r *http.Request, _ *auth.Session) {
 	if d.Feishu == nil {
 		writeErr(w, http.StatusServiceUnavailable, "feishu 未启用")
 		return
 	}
-	writeJSON(w, http.StatusOK, d.Feishu.GetConfigPublic())
+	b, _ := json.Marshal(d.Feishu.GetConfigPublic())
+	out := map[string]any{}
+	_ = json.Unmarshal(b, &out)
+	out["oauth_redirect_uri"], _ = d.collectorCallbackURL(r)
+	writeJSON(w, http.StatusOK, out)
 }
 
 func (d Deps) handleFeishuStatus(w http.ResponseWriter, r *http.Request, _ *auth.Session) {
@@ -133,20 +137,19 @@ func (d Deps) handleFeishuBinding(w http.ResponseWriter, r *http.Request, sess *
 		writeErr(w, http.StatusBadRequest, "需要 employee_id")
 		return
 	}
+	b.FeishuAlias = strings.TrimSpace(b.FeishuAlias)
+	b.FeishuOpenID = strings.TrimSpace(b.FeishuOpenID)
+	b.ChatID = strings.TrimSpace(b.ChatID)
 	if b.FeishuAlias == "" {
 		writeErr(w, http.StatusBadRequest, "需要 feishu_bot_alias")
 		return
 	}
-	if code, msg := d.ensureOwnEmployeeBinding(r, sess, b.EmployeeID); code != 0 {
+	owner, code, msg := d.employeeBindingOwner(r, sess, b.EmployeeID)
+	if code != 0 {
 		writeErr(w, code, msg)
 		return
 	}
-	e, err := d.Employees.Get(r.Context(), b.EmployeeID)
-	if err != nil || e == nil {
-		writeErr(w, http.StatusNotFound, "员工不存在")
-		return
-	}
-	b.OwnerUserID = e.OwnerUserID
+	b.OwnerUserID = owner
 	b.Verified = true
 	if err := d.Feishu.UpsertBinding(b); err != nil {
 		if errors.Is(err, feishu.ErrAliasConflict) {
@@ -156,7 +159,6 @@ func (d Deps) handleFeishuBinding(w http.ResponseWriter, r *http.Request, sess *
 		writeErr(w, 500, "绑定保存失败")
 		return
 	}
-	b.Verified = true
 	d.auditUser(r, sess, "feishu.binding.upsert", map[string]string{
 		"employee_id": b.EmployeeID, "alias": b.FeishuAlias,
 		"summary": fmt.Sprintf("员工 %s 绑定别名 @%s", b.EmployeeID, b.FeishuAlias),
@@ -178,23 +180,20 @@ func (d Deps) handleDeleteFeishuBinding(w http.ResponseWriter, r *http.Request, 
 		writeErr(w, http.StatusBadRequest, "需要 employee_id 或 feishu_bot_alias")
 		return
 	}
-	targets := []string{}
-	if empID != "" {
-		targets = append(targets, empID)
-	} else {
-		for _, b := range d.Feishu.ListBindings() {
-			if strings.EqualFold(b.FeishuAlias, alias) {
-				targets = append(targets, b.EmployeeID)
+	// Resolve alias-only requests to an employee before deleting. An alias that
+	// changes owners between the check and delete must never remove a new binding.
+	if !d.scopeAll(r, sess, "employee.write") {
+		if empID == "" {
+			for _, binding := range d.Feishu.ListBindings() {
+				if strings.EqualFold(binding.FeishuAlias, alias) {
+					empID = binding.EmployeeID
+					break
+				}
 			}
 		}
-	}
-	// 全局管理员可以清理已删除员工的残留绑定；其他用户仍须校验员工归属。
-	if !d.scopeAll(r, sess, "employee.write") {
-		for _, id := range targets {
-			if code, msg := d.ensureOwnEmployeeBinding(r, sess, id); code != 0 {
-				writeErr(w, code, msg)
-				return
-			}
+		if _, code, msg := d.employeeBindingOwner(r, sess, empID); code != 0 {
+			writeErr(w, code, msg)
+			return
 		}
 	}
 	if !d.Feishu.DeleteBinding(empID, alias) {
@@ -208,19 +207,19 @@ func (d Deps) handleDeleteFeishuBinding(w http.ResponseWriter, r *http.Request, 
 	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
 }
 
-// ensureOwnEmployeeBinding 全局权限可改任意员工；其余只能改自己名下的员工。
-func (d Deps) ensureOwnEmployeeBinding(r *http.Request, sess *auth.Session, employeeID string) (int, string) {
+// 授权与绑定使用同一次查询的归属人，避免二次查询期间员工被转移。
+func (d Deps) employeeBindingOwner(r *http.Request, sess *auth.Session, employeeID string) (string, int, string) {
 	if d.Employees == nil || employeeID == "" {
-		return http.StatusNotFound, "数字员工不存在"
+		return "", http.StatusNotFound, "数字员工不存在"
 	}
 	e, err := d.Employees.Get(r.Context(), employeeID)
 	if err != nil || e == nil {
-		return http.StatusNotFound, "数字员工不存在"
+		return "", http.StatusNotFound, "数字员工不存在"
 	}
 	if !d.canManageEmployee(r, sess, e, "employee.write") {
-		return http.StatusForbidden, "只能调整自己名下数字员工的飞书绑定"
+		return "", http.StatusForbidden, "只能调整自己名下数字员工的飞书绑定"
 	}
-	return 0, ""
+	return e.OwnerUserID, 0, ""
 }
 
 func (d Deps) handleFeishuEvents(w http.ResponseWriter, r *http.Request) {

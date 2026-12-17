@@ -238,6 +238,11 @@ func (s *Service) Create(ctx context.Context, in CreateInput, actorID, ip string
 
 // Transition 状态转换并写 Timeline。
 func (s *Service) Transition(ctx context.Context, id, to, actorID, ip string, payload map[string]string) (*Job, error) {
+	return s.TransitionFrom(ctx, id, "", to, actorID, ip, payload)
+}
+
+// TransitionFrom 在同一把锁内检查预期状态并转换，避免超时扫描覆盖已收到的执行事件。
+func (s *Service) TransitionFrom(ctx context.Context, id, expected, to, actorID, ip string, payload map[string]string) (*Job, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -247,6 +252,9 @@ func (s *Service) Transition(ctx context.Context, id, to, actorID, ip string, pa
 	}
 	if terminal[j.Status] {
 		return nil, fmt.Errorf("%w: 已终态 %s", ErrInvalidTransition, j.Status)
+	}
+	if expected != "" && j.Status != expected {
+		return nil, fmt.Errorf("%w: 预期 %s，当前 %s", ErrInvalidTransition, expected, j.Status)
 	}
 	allowed := transitions[j.Status]
 	if allowed == nil || !allowed[to] {
@@ -338,6 +346,11 @@ func (s *Service) ListEvents(ctx context.Context, jobID string) ([]*Event, error
 
 // BindWorkstation 绑定执行节点。
 func (s *Service) BindWorkstation(ctx context.Context, jobID, wsID string) error {
+	return s.BindAssignment(ctx, jobID, wsID, "")
+}
+
+// BindAssignment 在下发前保存执行节点和经调度校验的工作区，供会话事件鉴权。
+func (s *Service) BindAssignment(ctx context.Context, jobID, wsID, workspaceID string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	j, err := s.store.Get(ctx, jobID)
@@ -345,6 +358,9 @@ func (s *Service) BindWorkstation(ctx context.Context, jobID, wsID string) error
 		return ErrNotFound
 	}
 	j.WorkstationID = wsID
+	if workspaceID != "" {
+		j.WorkspaceID = workspaceID
+	}
 	return s.store.Save(ctx, j)
 }
 

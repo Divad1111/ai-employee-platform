@@ -14,6 +14,7 @@ type Emp = {
   id: string
   name: string
   status: string
+  owner_user_id: string
   default_provider: string
   workstation_id: string
   workspace_id: string
@@ -26,7 +27,7 @@ type WsItem = {
 }
 
 export function EmployeesPage() {
-  const { can } = usePerm()
+  const { can, canAll, user } = usePerm()
   const canWrite = can('employee.write')
   const canDelete = can('employee.delete')
   const [items, setItems] = useState<Emp[]>([])
@@ -276,7 +277,12 @@ export function EmployeesPage() {
                       <Link to={`/employees/${e.id}`} className="btn-ghost btn-sm" style={{ display: 'inline-flex' }}>
                         配置详情 →
                       </Link>
-                      {canDelete ? (
+                      {(canAll('employee.write') || (!!user?.id && user.id === e.owner_user_id)) && (
+                        <Link to={`/employees/${e.id}#feishu-bindings`} className="btn-ghost btn-sm" style={{ display: 'inline-flex' }}>
+                          飞书绑定
+                        </Link>
+                      )}
+                      {canDelete && (canAll('employee.delete') || (!!user?.id && user.id === e.owner_user_id)) ? (
                       <button
                         type="button"
                         className="btn-danger btn-sm"
@@ -405,7 +411,7 @@ export function EmployeesPage() {
               <input
                 autoFocus
                 type="password"
-                placeholder="请输入管理员密码以确认删除 (默认 admin123)"
+                placeholder="请输入当前账号密码以确认删除"
                 value={adminPassword}
                 onChange={(e) => setAdminPassword(e.target.value)}
                 style={{ width: '100%', boxSizing: 'border-box' }}

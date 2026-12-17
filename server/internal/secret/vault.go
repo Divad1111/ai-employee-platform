@@ -37,14 +37,16 @@ type Store interface {
 
 // MemoryVault 内存加密库（开发/测试）；主密钥来自 AIE_SECRET_MASTER_KEY 或临时随机。
 type MemoryVault struct {
-	mu   sync.RWMutex
-	byID map[string]entry
-	gcm  cipher.AEAD
+	mu            sync.RWMutex
+	byID          map[string]entry
+	gcm           cipher.AEAD
+	comparisonKey [32]byte
 }
 
 type entry struct {
 	Name string
-	Blob []byte // nonce||ciphertext
+	Blob []byte            // nonce||ciphertext
+	tag  [sha256.Size]byte // Private to this vault instance. Never serialized.
 }
 
 // NewMemoryVault 创建。
@@ -69,7 +71,11 @@ func NewMemoryVault() (*MemoryVault, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &MemoryVault{byID: map[string]entry{}, gcm: gcm}, nil
+	v := &MemoryVault{byID: map[string]entry{}, gcm: gcm}
+	if _, err := rand.Read(v.comparisonKey[:]); err != nil {
+		return nil, err
+	}
+	return v, nil
 }
 
 func deriveKey(seed string) []byte {
@@ -93,7 +99,7 @@ func (v *MemoryVault) Put(name, plaintext string) (Ref, error) {
 	blob := append(nonce, ct...)
 	id := newID()
 	v.mu.Lock()
-	v.byID[id] = entry{Name: name, Blob: blob}
+	v.byID[id] = entry{Name: name, Blob: blob, tag: v.comparisonTag([]byte(plaintext))}
 	v.mu.Unlock()
 	return Ref{ID: id, Name: name}, nil
 }
@@ -178,7 +184,7 @@ func (v *MemoryVault) Replace(id, plaintext string) error {
 		return err
 	}
 	ct := v.gcm.Seal(nil, nonce, []byte(plaintext), nil)
-	v.byID[id] = entry{Name: e.Name, Blob: append(nonce, ct...)}
+	v.byID[id] = entry{Name: e.Name, Blob: append(nonce, ct...), tag: v.comparisonTag([]byte(plaintext))}
 	return nil
 }
 

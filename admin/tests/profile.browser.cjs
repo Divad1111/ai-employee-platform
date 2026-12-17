@@ -32,6 +32,7 @@ const http = require('node:http')
       const defaultQuota = { period_key: '2026-11', source_role: admin ? 'ADMIN' : role, role_token_limit: baseLimit,
         token_limit: baseLimit, tokens_used: 12345, requests_used: 2, remaining: baseLimit - 12345,
         unlimited: false, has_exception: false, exception_token_limit: 0, extra_token_limit: 0 }
+      let bound = false
       let myQuota = { ...defaultQuota }
       let policies = admin ? ['VIEWER', 'USER', 'OPERATOR', 'ADMIN'].map(name => ({ id: name, resource_type: 'ROLE', resource_id: name,
         period_type: 'MONTHLY', token_limit: name === 'ADMIN' ? 50_000_000 : name === 'VIEWER' ? 1_000_000 : 5_000_000, enabled: true })) : []
@@ -45,6 +46,16 @@ const http = require('node:http')
         if (request.method() === 'PATCH') {
           patches.push({ path: pathname, body: request.postDataJSON() })
           return route.fulfill({ json: {} })
+        }
+        if (pathname === '/api/auth/me/feishu/bind' && request.method() === 'POST') {
+          bound = true
+          return route.fulfill({ json: { authorize_url: base + '/profile?account=bound#feishu-account' } })
+        }
+        if (pathname === '/api/auth/me/feishu') {
+          if (request.method() === 'DELETE') bound = false
+          const account = bound ? { source: 'direct', open_id: 'ou_direct', name: '个人账号' }
+            : { source: 'collector', open_id: 'ou_collector', name: '采集器账号' }
+          return route.fulfill({ json: { available: true, ...account } })
         }
         if (pathname === '/api/auth/me') {
           // Hydration occurs asynchronously, with no in-memory login identity.
@@ -75,6 +86,16 @@ const http = require('node:http')
       await page.reload()
       await page.getByRole('button', { name: '修改密码', exact: true }).waitFor()
 
+      const account = page.getByRole('region', { name: '飞书账号绑定' })
+      await account.getByText('来自个人工作采集器', { exact: true }).waitFor()
+      await account.getByRole('button', { name: '绑定飞书账号' }).click()
+      await account.getByText('ou_direct').waitFor()
+      assert.equal(await account.getByText('ou_collector').count(), 0)
+      if (process.env.AUTO_SHOTS && role === 'USER') await account.screenshot({ path: path.join(process.env.AUTO_SHOTS, 'feishu-account.png') })
+      await account.getByRole('button', { name: '解除绑定' }).click()
+      await page.getByRole('button', { name: '确认解除' }).click()
+      await account.getByText('ou_collector').waitFor()
+      assert.equal(bound, false)
       await page.goto(base + '/quotas')
       const summary = page.getByRole('region', { name: '我的配额' })
       await summary.waitFor()
@@ -133,17 +154,21 @@ const http = require('node:http')
       await page.getByLabel('确认新密码', { exact: true }).fill('OfflineFixture123!')
       await page.getByRole('button', { name: '修改密码', exact: true }).click()
       await page.getByRole('button', { name: '立即登录', exact: true }).waitFor()
+      assert.equal(await page.locator('.login-card [role=status]').textContent({ timeout: 2000 }), '密码已更新，请使用新密码重新登录')
       assert.deepEqual(patches, [{ path: '/api/users/profile-owner', body: { password: 'OfflineFixture123!' } }])
       assert.equal(await page.evaluate(() => localStorage.getItem('aie_browser_session')), null)
       if (admin) {
+        const before = requests.filter(path => path === '/api/auth/me/feishu').length
         await page.goto(base + '/users/other-user')
         await page.getByRole('button', { name: '重置密码', exact: true }).waitFor()
+        assert.equal(await account.count(), 0)
+        assert.equal(requests.filter(path => path === '/api/auth/me/feishu').length, before)
         assert.equal(await page.getByRole('heading', { name: 'bob', exact: true }).count(), 1)
       }
       assert.deepEqual(errors, [])
       await context.close()
     }
-    console.log('PASS: sidebar settings gear, personal settings after reload, own quota/usage, exception/bonus/unlimited quota, real admin role presets, no fake fallback, mobile layout, password confirmation, self logout, and admin reset form')
+    console.log('PASS: Feishu binding, fallback and self-only access, sidebar settings gear, personal settings after reload, own quota/usage, exception/bonus/unlimited quota, real admin role presets, no fake fallback, mobile layout, password confirmation, self logout, and admin reset form')
   } finally {
     if (browser) await browser.close()
     await new Promise(resolve => server.close(resolve))

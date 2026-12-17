@@ -1,7 +1,7 @@
 [
   {
     "name": "get_my_workload",
-    "description": "汇总本人配置的 Jira、飞书表格、多维表格和飞书项目的在办事项；基于最近成功采集快照。",
+    "description": "汇总本人配置的飞书表格、多维表格和飞书项目的在办事项；基于最近成功采集快照。",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -628,10 +628,14 @@
   },
   {
     "name": "send_feishu_message",
-    "description": "给飞书用户发文本消息（应用机器人私聊）。",
+    "description": "私聊发送飞书文本，需确认。可用平台登录用户名查找收件人，优先个人绑定，其次同应用的采集器授权。",
     "inputSchema": {
       "type": "object",
       "properties": {
+        "username": {
+          "type": "string",
+          "description": "收件人的平台登录用户名（例如 SVN 提交账号），与 open_id、to_person 互斥，使用本人授权发送。"
+        },
         "text": {
           "type": "string"
         },

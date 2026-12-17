@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/ai-employee-platform/server/internal/feishu"
 	"github.com/ai-employee-platform/server/internal/idgen"
 	"github.com/ai-employee-platform/server/internal/job"
 	"github.com/ai-employee-platform/server/internal/quota"
@@ -203,6 +204,9 @@ func (s *Service) Update(ctx context.Context, id string, in UpdateInput, actorID
 	}
 	if in.NotifyChatID != nil {
 		a.NotifyChatID = *in.NotifyChatID
+	}
+	if a.TriggerType == TriggerCron && (strings.TrimSpace(a.Name) == "" || strings.TrimSpace(a.EmployeeID) == "" || strings.TrimSpace(a.Prompt) == "") {
+		return nil, fmt.Errorf("%w: 请填写名称、数字员工和任务内容", ErrInvalidInput)
 	}
 	if in.TriggerConfig != nil {
 		switch a.TriggerType {
@@ -484,7 +488,7 @@ func (s *Service) Fire(ctx context.Context, req FireRequest, actorID, ip string)
 		"automation_id": a.ID, "run_id": run.ID, "source": req.TriggerSource,
 		"target_type": "automation", "target_id": a.ID,
 	}
-	s.notifyEvent(ctx, "automation.trigger", "success", actorID, ip, notifyChat, meta, buildTriggerText(a.Name, req.TriggerSource))
+	s.notifyEvent(ctx, "automation.trigger", "success", actorID, ip, notifyChat, meta, feishu.TaskNotice{Rule: a.Name, Source: req.TriggerSource, Status: "TRIGGERED"})
 
 	if s.Jobs == nil {
 		run.Status = RunFailed
@@ -514,12 +518,15 @@ func (s *Service) Fire(ctx context.Context, req FireRequest, actorID, ip string)
 			fin := time.Now().UTC()
 			run.FinishedAt = &fin
 			_ = s.Store.SaveRun(ctx, run)
-			s.notifyEvent(ctx, "automation.job_created", "failed", createdBy, ip, notifyChat, meta, "【自动化建单失败】"+run.Error)
+			s.notifyEvent(ctx, "automation.job_created", "failed", createdBy, ip, notifyChat, meta, feishu.TaskNotice{Rule: a.Name, Source: req.TriggerSource, Status: "CREATE_FAILED", Summary: run.Error})
 			return run, nil, errors.New(run.Error)
 		}
 	}
 
 	jobSource := req.TriggerSource
+	if req.TriggerSource == SourceManual {
+		jobSource = job.SourceCron
+	}
 	if jobSource == "" && a != nil {
 		jobSource = a.TriggerType
 	}
@@ -540,7 +547,7 @@ func (s *Service) Fire(ctx context.Context, req FireRequest, actorID, ip string)
 		fin := time.Now().UTC()
 		run.FinishedAt = &fin
 		_ = s.Store.SaveRun(ctx, run)
-		s.notifyEvent(ctx, "automation.job_created", "failed", actorID, ip, notifyChat, meta, "【自动化建单失败】"+err.Error())
+		s.notifyEvent(ctx, "automation.job_created", "failed", actorID, ip, notifyChat, meta, feishu.TaskNotice{Rule: a.Name, Source: req.TriggerSource, Status: "CREATE_FAILED", Summary: err.Error()})
 		return run, nil, err
 	}
 
@@ -553,15 +560,21 @@ func (s *Service) Fire(ctx context.Context, req FireRequest, actorID, ip string)
 	}
 	meta["job_id"] = j.ID
 	meta["employee_id"] = empID
-	s.notifyEvent(ctx, "automation.job_created", "success", actorID, ip, notifyChat, meta, buildJobCreatedText(a.Name, j.ID, empID))
+	s.notifyEvent(ctx, "automation.job_created", "success", actorID, ip, notifyChat, meta, feishu.TaskNotice{Rule: a.Name, Source: req.TriggerSource, Status: "CREATED", JobID: j.ID, Employee: empID})
 
-	t := time.Now().UTC()
-	a.LastFiredAt = &t
-	a.UpdatedAt = t
-	_ = s.Store.Save(ctx, a)
+	// A manual run must not consume this minute's scheduled occurrence.
+	if req.TriggerSource != SourceManual {
+		t := time.Now().UTC()
+		a.LastFiredAt = &t
+		a.UpdatedAt = t
+		_ = s.Store.Save(ctx, a)
+	}
 
 	if s.Scheduler != nil {
-		_, _ = s.Scheduler.ScheduleJob(ctx, j.ID)
+		scheduled, err := s.Scheduler.ScheduleJob(ctx, j.ID)
+		if req.TriggerSource == SourceManual && err != nil && scheduled != nil && scheduled.Status == job.StatusFailed {
+			return run, scheduled, err
+		}
 	}
 	return run, j, nil
 }
@@ -638,12 +651,16 @@ func (s *Service) tickCalendar(ctx context.Context, now time.Time) {
 
 // OnJobTerminal Job 终态：更新 run、通知、推进日历链。
 func (s *Service) OnJobTerminal(ctx context.Context, j *job.Job) {
-	if j == nil {
-		return
+	if j != nil {
+		s.NotifyTerminal(ctx, j, j.Result)
 	}
+}
+
+// NotifyTerminal 处理自动化终态，返回成功收到结果卡片的会话，供通用通知去重。
+func (s *Service) NotifyTerminal(ctx context.Context, j *job.Job, summary string) string {
 	run, err := s.Store.GetRunByJobID(ctx, j.ID)
 	if err != nil || run == nil {
-		return
+		return ""
 	}
 	a, _ := s.Store.Get(ctx, run.AutomationID)
 	name := run.AutomationID
@@ -651,13 +668,17 @@ func (s *Service) OnJobTerminal(ctx context.Context, j *job.Job) {
 	if a != nil {
 		name = a.Name
 		chat = s.resolveNotifyChat(j.EmployeeID, a.NotifyChatID)
-	} else if j != nil {
+	} else {
 		chat = s.resolveNotifyChat(j.EmployeeID, "")
 	}
 
 	fin := time.Now().UTC()
 	run.FinishedAt = &fin
-	chainStopped := false
+	notice := feishu.TaskNotice{
+		Rule: name, Source: run.TriggerSource, JobID: j.ID, Status: j.Status, Summary: summary,
+		StartedAt: j.StartedAt, CompletedAt: j.CompletedAt,
+	}
+	var delivered string
 	action := "automation.job_success"
 	result := "success"
 
@@ -665,9 +686,9 @@ func (s *Service) OnJobTerminal(ctx context.Context, j *job.Job) {
 	case job.StatusSuccess:
 		run.Status = RunSuccess
 		_ = s.Store.SaveRun(ctx, run)
-		s.notifyEvent(ctx, action, result, "system", "", chat, map[string]string{
+		delivered = s.notifyEvent(ctx, action, result, "system", "", chat, map[string]string{
 			"automation_id": run.AutomationID, "run_id": run.ID, "job_id": j.ID,
-		}, buildTerminalText(name, j.ID, j.Status, j.Result, false))
+		}, notice)
 		// 日历链：推进下一条
 		if a != nil && a.TriggerType == TriggerCalendar && run.CalendarItemID != "" {
 			item, err := s.Store.GetCalendarItem(ctx, run.CalendarItemID)
@@ -686,14 +707,15 @@ func (s *Service) OnJobTerminal(ctx context.Context, j *job.Job) {
 		run.Error = j.Status + ": " + j.Result
 		_ = s.Store.SaveRun(ctx, run)
 		if a != nil && a.TriggerType == TriggerCalendar {
-			chainStopped = true
+			notice.ChainStopped = true
 		}
 		action = "automation.job_failed"
 		result = "failed"
-		s.notifyEvent(ctx, action, result, "system", "", chat, map[string]string{
+		delivered = s.notifyEvent(ctx, action, result, "system", "", chat, map[string]string{
 			"automation_id": run.AutomationID, "run_id": run.ID, "job_id": j.ID, "status": j.Status,
-		}, buildTerminalText(name, j.ID, j.Status, j.Result, chainStopped))
+		}, notice)
 	}
+	return delivered
 }
 
 // HandleWebhook 处理入站 Webhook。

@@ -64,6 +64,9 @@ func TestExternalMCPAuthenticationDispatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	mcpSvc := mcp.NewService(mcp.NewMemoryStore(), secret.NewManager(vault, secret.NewMemoryBindings(), nil))
+	mcpSvc.ResolvePrincipal = func(_ context.Context, id string) (mcp.Principal, error) {
+		return mcp.Principal{UserID: id, ManageOwn: true}, nil
+	}
 	employees := employee.NewService(employee.NewMemoryStore(), audit.NewMemory(), nil)
 	e, err := employees.Create(ctx, employee.CreateInput{Name: "test", OwnerUserID: "user"}, "user", "")
 	if err != nil {
@@ -77,7 +80,7 @@ func TestExternalMCPAuthenticationDispatch(t *testing.T) {
 		{"jira", "http", mcp.AuthTypeToken, nil},
 		{"unity", "stdio", mcp.AuthTypeAPIKey, map[string]any{"env_name": "UNITY_TOKEN"}},
 	} {
-		srv, err := mcpSvc.CreateServer(ctx, mcp.CreateServerInput{Name: tc.name, Transport: tc.transport, Endpoint: "endpoint", Config: map[string]any{"headers": map[string]any{"authorization": "old", "X-Project": "A"}}})
+		srv, err := mcpSvc.CreateServer(ctx, mcp.CreateServerInput{CreatedBy: "user", Name: tc.name, Transport: tc.transport, Endpoint: "endpoint", Config: map[string]any{"headers": map[string]any{"authorization": "old", "X-Project": "A"}}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -114,7 +117,10 @@ func TestExternalMCPAuthenticationDispatch(t *testing.T) {
 func TestExpiredMCPPreventsDispatch(t *testing.T) {
 	ctx := context.Background()
 	mcpSvc := mcp.NewService(mcp.NewMemoryStore(), nil)
-	srv, err := mcpSvc.CreateServer(ctx, mcp.CreateServerInput{Name: "expired", Transport: "http", Endpoint: "http://localhost/mcp"})
+	mcpSvc.ResolvePrincipal = func(_ context.Context, id string) (mcp.Principal, error) {
+		return mcp.Principal{UserID: id, ManageOwn: true}, nil
+	}
+	srv, err := mcpSvc.CreateServer(ctx, mcp.CreateServerInput{CreatedBy: "user", Name: "expired", Transport: "http", Endpoint: "http://localhost/mcp"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -135,5 +141,36 @@ func TestExpiredMCPPreventsDispatch(t *testing.T) {
 	start, err := s.buildStartJobPayload(ctx, e.ID, "hello", "workspace", "path", "")
 	if !errors.Is(err, mcp.ErrCredentialExpired) || start != nil {
 		t.Fatalf("expected rejected dispatch, got %v", err)
+	}
+}
+
+func TestDispatchRechecksServiceRoles(t *testing.T) {
+	ctx := context.Background()
+	registry := mcp.NewService(mcp.NewMemoryStore(), nil)
+	roles := []string{"TEAM"}
+	registry.ResolvePrincipal = func(_ context.Context, id string) (mcp.Principal, error) {
+		return mcp.Principal{UserID: id, Roles: roles}, nil
+	}
+	srv, err := registry.CreateServer(ctx, mcp.CreateServerInput{Name: "team", Endpoint: "https://example.test/mcp", CreatedBy: "another-user", AccessRoles: []string{"TEAM"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	employees := employee.NewService(employee.NewMemoryStore(), audit.NewMemory(), nil)
+	e, err := employees.Create(ctx, employee.CreateInput{Name: "worker", OwnerUserID: "owner"}, "owner", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := registry.BindEmployee(ctx, e.ID, mcp.BindEmployeeInput{MCPServerID: srv.ID}); err != nil {
+		t.Fatal(err)
+	}
+	s := &Service{MCP: registry, Employees: employees}
+	start, err := s.buildStartJobPayload(ctx, e.ID, "hello", "workspace", "path", "")
+	if err != nil || len(start.McpServers) != 1 {
+		t.Fatal("role-authorized service not dispatched")
+	}
+	roles = nil
+	start, err = s.buildStartJobPayload(ctx, e.ID, "hello", "workspace", "path", "")
+	if err != nil || len(start.McpServers) != 0 {
+		t.Fatal("removed role still dispatched endpoint and config")
 	}
 }

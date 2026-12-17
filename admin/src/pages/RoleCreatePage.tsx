@@ -3,9 +3,10 @@
  */
 import { FormEvent, useEffect, useMemo, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
+import { usePerm } from '../stores/permissions'
 import { apiGet, apiPost } from '../api/client'
 import { SearchableSelect } from '../components/SearchableSelect'
-import { permLabel, SCOPE_LABEL, SCOPE_OPTIONS } from '../lib/rbacLabels'
+import { permLabel, SCOPE_LABEL, permissionScopes } from '../lib/rbacLabels'
 
 type PermInfo = { code: string; description: string }
 type DraftGrant = { code: string; scope: string }
@@ -17,6 +18,7 @@ type RoleItem = {
 
 export function RoleCreatePage() {
   const nav = useNavigate()
+  const { canAll, ready } = usePerm()
   const [name, setName] = useState('')
   const [description, setDescription] = useState('')
   const [perms, setPerms] = useState<PermInfo[]>([])
@@ -40,14 +42,11 @@ export function RoleCreatePage() {
     [perms, grants],
   )
 
-  const scopeOptions = useMemo(
-    () => SCOPE_OPTIONS.map((o) => ({ value: o.value, label: o.label })),
-    [],
-  )
+  const scopeOptions = permissionScopes(pickPerm)
 
   const cloneOptions = useMemo(
     () =>
-      roles.map((r) => ({
+      roles.filter(r => r.name !== 'SUPER_ADMIN').map((r) => ({
         value: r.name,
         label: `${r.description || r.name}（${r.name}，${r.grants?.length || 0} 项权限）`,
         keywords: `${r.name} ${r.description || ''}`,
@@ -81,7 +80,7 @@ export function RoleCreatePage() {
     const seen = new Set<string>()
     for (const g of role.grants || []) {
       const code = (g.code || '').trim()
-      if (!code || seen.has(code)) continue
+      if (!code || code === '*' || seen.has(code)) continue
       seen.add(code)
       next.push({ code, scope: (g.scope || 'NONE').toUpperCase() })
     }
@@ -122,6 +121,9 @@ export function RoleCreatePage() {
       setSaving(false)
     }
   }
+
+  if (!ready) return null
+  if (!canAll('role.create')) return <p className="muted">需要新建角色的全部资源权限。</p>
 
   return (
     <div className="page">
@@ -181,7 +183,10 @@ export function RoleCreatePage() {
             <div className="perm-add-row">
               <SearchableSelect
                 value={pickPerm}
-                onChange={setPickPerm}
+                onChange={code => {
+                  setPickPerm(code)
+                  setPickScope(permissionScopes(code).some(o => o.value === 'OWN') ? 'OWN' : 'NONE')
+                }}
                 options={permOptions}
                 placeholder="输入筛选权限…"
               />

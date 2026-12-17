@@ -42,7 +42,7 @@ func (s *Service) updateSubmittedCard(inq Inquiry) {
 		if name == "" {
 			name = inq.EmployeeID
 		}
-		card := feishu.BuildInquirySubmittedCard(inq.JobID, name, inq.SelectedOptionName, inq.ResolvedAt, inq.AllowText)
+		card := feishu.BuildInquirySubmittedCard(inq.JobID, name, inq.SelectedOptionName, inq.ResolvedAt, inq.CardSchema == "2.0" || inq.AllowText)
 		// Let the SDK acknowledge the interaction before PATCHing the message.
 		// Keep the original schema version; a v2 message cannot become a v1 card.
 		var err error

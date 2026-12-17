@@ -38,6 +38,7 @@ var (
 	ErrBadSignature  = errors.New("飞书验签失败")
 	ErrNoEmployee    = errors.New("无法解析目标 Employee")
 	ErrDisabled      = errors.New("Employee 未启用或未绑定 Workstation")
+	ErrCardExpired   = errors.New("飞书卡片已超过更新期限")
 )
 
 // Config 飞书应用配置（Secret 仅存引用）
@@ -222,6 +223,9 @@ func (s *Service) PatchMessageCard(ctx context.Context, messageID, content strin
 		return fmt.Errorf("更新飞书卡片失败: %w", err)
 	}
 	if !resp.Success() {
+		if resp.Code == 230031 {
+			return fmt.Errorf("%w [%d]: %s", ErrCardExpired, resp.Code, resp.Msg)
+		}
 		return fmt.Errorf("飞书卡片更新失败 [%d]: %s", resp.Code, resp.Msg)
 	}
 	return nil
@@ -674,11 +678,27 @@ func (s *Service) SendMessage(ctx context.Context, receiveIDType, receiveID, con
 // SendMessageWithKey uses Feishu's message UUID to avoid duplicate receipts
 // when a successful create response is lost and the card worker retries.
 func (s *Service) SendMessageWithKey(ctx context.Context, receiveIDType, receiveID, content, key string) (*SendResult, error) {
+	return s.sendMessage(ctx, receiveIDType, receiveID, content, key, "")
+}
+
+// SendJobText is intentionally limited to plain text and an OpenID verified
+// against the same app as the SDK client. Never interpret job output as a card.
+func (s *Service) SendJobText(ctx context.Context, appID, openID, content, key string) (*SendResult, error) {
+	if appID == "" || !strings.HasPrefix(openID, "ou_") || strings.TrimSpace(content) == "" {
+		return nil, errors.New("无效的飞书任务私聊参数")
+	}
+	return s.sendMessage(ctx, larkim.CreateMessageV1ReceiveIDTypeOpenId, openID, content, key, appID)
+}
+
+func (s *Service) sendMessage(ctx context.Context, receiveIDType, receiveID, content, key, expectedApp string) (*SendResult, error) {
 	s.mu.RLock()
 	client := s.larkClient
 	cfg := s.cfg
 	s.mu.RUnlock()
 
+	if expectedApp != "" && expectedApp != cfg.AppID {
+		return nil, errors.New("飞书应用已变更，请重新核对收件账号")
+	}
 	if cfg.AppID == "" || cfg.AppSecretRef == "" {
 		return nil, fmt.Errorf("飞书应用凭证未配置完整")
 	}
@@ -715,7 +735,7 @@ func (s *Service) SendMessageWithKey(ctx context.Context, receiveIDType, receive
 		card := BuildTestMessageCard("")
 		msgType = larkim.MsgTypeInteractive
 		contentPayload = card.MustJSON()
-	} else if IsCardJSON(content) {
+	} else if expectedApp == "" && IsCardJSON(content) {
 		msgType = larkim.MsgTypeInteractive
 		contentPayload = content
 	} else {
@@ -1507,11 +1527,7 @@ func (s *Service) getEmployeeDisplayName(ctx context.Context, empID string) stri
 
 // NotifyJobResult 终态回复飞书（使用消息卡片格式）
 func (s *Service) NotifyJobResult(ctx context.Context, chatID, jobID, status, summary string) error {
-	if s.Sender == nil || chatID == "" {
-		return nil
-	}
-	card := BuildJobResultCard(jobID, status, summary)
-	return s.Sender.Send(ctx, Reply{ChatID: chatID, Content: card.MustJSON()})
+	return s.NotifyTask(ctx, chatID, TaskNotice{JobID: jobID, Status: status, Summary: summary})
 }
 
 // HandleURLChallenge 处理飞书旧版 URL 校验（兼容老测试用例）
@@ -1710,11 +1726,20 @@ func parseInteractiveCard(m map[string]json.RawMessage) string {
 		}
 	}
 
-	// Elements
+	// 支持引用新卡片，同时保留旧消息的顶层 elements。
+	if raw := m["body"]; raw != nil {
+		var body map[string]json.RawMessage
+		if json.Unmarshal(raw, &body) == nil && body["elements"] != nil {
+			m = body
+		}
+	}
 	if elRaw, ok := m["elements"]; ok {
 		var elements []map[string]interface{}
 		if json.Unmarshal(elRaw, &elements) == nil {
 			for _, elem := range elements {
+				if elem["tag"] == "button" || elem["tag"] == "form" {
+					continue
+				}
 				if textObj, ok := elem["text"].(map[string]interface{}); ok {
 					if content, ok := textObj["content"].(string); ok && content != "" {
 						if sb.Len() > 0 {

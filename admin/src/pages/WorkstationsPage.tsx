@@ -175,14 +175,9 @@ export function WorkstationsPage() {
 
   useEffect(() => {
     if (!showEnroll) return
-    apiGet<{ items: Array<{ name: string; description: string }> }>('/roles')
+    apiGet<{ items: Array<{ name: string; description: string }> }>('/me/role-options')
       .then((res) => setRoleChoices((res.items || []).filter((r) => r.name !== 'SUPER_ADMIN')))
-      .catch(() => setRoleChoices([
-        { name: 'ADMIN', description: '管理员' },
-        { name: 'OPERATOR', description: '操作员' },
-        { name: 'USER', description: '普通用户' },
-        { name: 'VIEWER', description: '只读' },
-      ]))
+      .catch(() => setRoleChoices([]))
   }, [showEnroll])
 
   function toggleGrantRole(name: string) {

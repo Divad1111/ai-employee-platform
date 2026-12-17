@@ -46,6 +46,9 @@ func (d Deps) handleCreateAutomation(w http.ResponseWriter, r *http.Request, ses
 		writeErr(w, http.StatusBadRequest, "无效 JSON")
 		return
 	}
+	if (in.TriggerType == automation.TriggerCron || in.TriggerType == automation.TriggerWebhook) && d.denyUnlessEmployee(w, r, sess, "automation.write", in.EmployeeID) {
+		return
+	}
 	a, secrets, err := d.Automation.Create(r.Context(), in, sess.UserID)
 	if err != nil {
 		if errors.Is(err, automation.ErrInvalidInput) {
@@ -97,6 +100,15 @@ func (d Deps) handleUpdateAutomation(w http.ResponseWriter, r *http.Request, ses
 	if !d.scopeAll(r, sess, "automation.write") && cur.CreatedBy != sess.UserID {
 		writeErr(w, http.StatusForbidden, "无权修改该自动化")
 		return
+	}
+	if cur.TriggerType == automation.TriggerCron || cur.TriggerType == automation.TriggerWebhook {
+		employeeID := cur.EmployeeID
+		if in.EmployeeID != nil {
+			employeeID = *in.EmployeeID
+		}
+		if d.denyUnlessEmployee(w, r, sess, "automation.write", employeeID) {
+			return
+		}
 	}
 	a, err := d.Automation.Update(r.Context(), r.PathValue("id"), in, sess.UserID)
 	if err != nil {
@@ -173,6 +185,11 @@ func (d Deps) handlePutCalendarItems(w http.ResponseWriter, r *http.Request, ses
 		writeErr(w, http.StatusBadRequest, "需要 date 与 items")
 		return
 	}
+	for _, item := range body.Items {
+		if d.denyUnlessEmployee(w, r, sess, "automation.write", item.EmployeeID) {
+			return
+		}
+	}
 	if body.RunClock != "" {
 		for i := range body.Items {
 			body.Items[i].RunClock = body.RunClock
@@ -212,6 +229,9 @@ func (d Deps) handleRotateAutomationSecrets(w http.ResponseWriter, r *http.Reque
 		writeErr(w, http.StatusServiceUnavailable, "automation 未启用")
 		return
 	}
+	if !d.allowAutomation(w, r, sess, r.PathValue("id"), "automation.write") {
+		return
+	}
 	secrets, err := d.Automation.RotateWebhookSecrets(r.Context(), r.PathValue("id"), sess.UserID)
 	if err != nil {
 		if errors.Is(err, automation.ErrNotFound) {
@@ -222,6 +242,37 @@ func (d Deps) handleRotateAutomationSecrets(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"secrets": secrets})
+}
+
+func (d Deps) handleRunAutomation(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	if d.Automation == nil {
+		writeErr(w, http.StatusServiceUnavailable, "automation 未启用")
+		return
+	}
+	a, err := d.Automation.Get(r.Context(), r.PathValue("id"))
+	if err != nil {
+		writeErr(w, http.StatusNotFound, "自动化任务不存在")
+		return
+	}
+	if !d.scopeAll(r, sess, "automation.write") && a.CreatedBy != sess.UserID {
+		writeErr(w, http.StatusForbidden, "无权执行该自动化任务")
+		return
+	}
+	if a.TriggerType != automation.TriggerCron {
+		writeErr(w, http.StatusBadRequest, "仅定时任务支持立即执行")
+		return
+	}
+	if d.denyUnlessEmployee(w, r, sess, "automation.write", a.EmployeeID) {
+		return
+	}
+	run, _, err := d.Automation.Fire(r.Context(), automation.FireRequest{
+		Automation: a, TriggerSource: automation.SourceManual,
+	}, sess.UserID, clientIP(r))
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusAccepted, run)
 }
 
 func (d Deps) handleAutomationTick(w http.ResponseWriter, r *http.Request, _ *auth.Session) {

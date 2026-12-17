@@ -2,10 +2,8 @@ package collector
 
 import (
 	"context"
-	"encoding/base64"
 	"errors"
 	"fmt"
-	"net/http"
 	"net/url"
 	"regexp"
 	"strconv"
@@ -40,9 +38,14 @@ func sourceRef(raw string) (kind, token string, err error) {
 }
 func validateTarget(t Target) error {
 	switch t.Source {
-	case "jira", "sheet", "wiki", "bitable", "meego", "feishu_im":
+	case "jira":
+		return ErrJiraPolling
+	case "sheet", "wiki", "bitable", "meego", "feishu_im":
 	default:
 		return errors.New("不支持的来源")
+	}
+	if boolean(t.Config, "search_only", false) && t.Source != "wiki" {
+		return errors.New("仅 Wiki 允许设置检索目录")
 	}
 	if len(t.Name) > 500 || len(t.URL) > 4096 {
 		return errors.New("名称或资源链接过长")
@@ -58,9 +61,6 @@ func validateTarget(t Target) error {
 		if kind != "wiki" && kind != "sheets" && kind != "docx" && kind != "doc" && kind != "base" {
 			return errors.New("不支持的飞书资源类型")
 		}
-	}
-	if t.Source == "jira" && strings.TrimSpace(text(t.Config, "jql")) == "" {
-		return errors.New("请填写 Jira JQL")
 	}
 	if t.Source == "meego" {
 		if _, err := segment(text(t.Config, "project_key")); err != nil {
@@ -93,7 +93,7 @@ func validateTarget(t Target) error {
 			return errors.New("读取范围示例：A1:AZ1000")
 		}
 	}
-	if id := text(t.Config, "identity"); id != "" && id != "user" && id != "app" {
+	if id := text(t.Config, "identity"); id != "" && id != "user" && id != "app" && id != "auto" {
 		return errors.New("无效访问身份")
 	}
 	return nil
@@ -124,7 +124,7 @@ type fetchResult struct {
 func (s *Service) fetch(ctx context.Context, t Target, p Profile, since time.Time) (fetchResult, error) {
 	switch t.Source {
 	case "jira":
-		return s.fetchJira(ctx, t, p, since)
+		return fetchResult{}, ErrJiraPolling
 	case "sheet":
 		items, err := s.fetchSheet(ctx, t, p)
 		return fetchResult{Items: items}, err
@@ -142,63 +142,6 @@ func (s *Service) fetch(ctx context.Context, t Target, p Profile, since time.Tim
 	}
 	return fetchResult{}, errors.New("未知采集源")
 }
-func (s *Service) fetchJira(ctx context.Context, t Target, p Profile, since time.Time) (fetchResult, error) {
-	c, err := s.credentials(ctx, p)
-	if err != nil {
-		return fetchResult{}, err
-	}
-	if p.JiraURL == "" || c.JiraToken == "" {
-		return fetchResult{}, errors.New("请先在个人设置配置 Jira 站点和凭证")
-	}
-	jql := text(t.Config, "jql")
-	// A configured query is authoritative. Incremental queries must retain completed
-	// issues; otherwise status transitions out of a filter would remain stale.
-	incremental := boolean(t.Config, "incremental", false) && !since.IsZero()
-	if incremental {
-		if i := strings.LastIndex(strings.ToLower(jql), "order by"); i >= 0 {
-			jql = jql[:i]
-		}
-		loc, err := time.LoadLocation(t.Timezone)
-		if err != nil {
-			loc = time.UTC
-		}
-		jql = "(" + jql + ") AND updated >= '" + since.Add(-time.Duration(integer(t.Config, "overlap_minutes", 10))*time.Minute).In(loc).Format("2006-01-02 15:04") + "' ORDER BY updated ASC"
-	}
-	bearer := c.JiraToken
-	headers := map[string]string{}
-	if p.JiraAuth == "basic" {
-		bearer = ""
-		headers["Authorization"] = "Basic " + base64.StdEncoding.EncodeToString([]byte(p.JiraAccount+":"+c.JiraToken))
-	}
-	items := []Item{}
-	for start := 0; start < 10000; {
-		q := url.Values{"jql": {jql}, "startAt": {strconv.Itoa(start)}, "maxResults": {"100"}}
-		data, err := s.request(ctx, http.MethodGet, strings.TrimRight(p.JiraURL, "/")+"/rest/api/2/search?"+q.Encode(), bearer, headers, nil)
-		if err != nil {
-			return fetchResult{}, err
-		}
-		rows := array(data["issues"])
-		for _, v := range rows {
-			r := object(v)
-			fields := object(r["fields"])
-			id := text(r, "key")
-			assignee := object(fields["assignee"])
-			names := []string{text(assignee, "name"), text(assignee, "accountId"), text(assignee, "displayName")}
-			if boolean(t.Config, "only_mine", true) && !matchesAny(names, append([]string{p.JiraAccount, p.DisplayName}, p.Aliases...)) {
-				continue
-			}
-			status := text(object(fields["status"]), "name")
-			items = append(items, Item{ID: t.ID + ":" + id, TargetID: t.ID, Source: t.Source, ExternalID: id, Title: text(fields, "summary"), URL: strings.TrimRight(p.JiraURL, "/") + "/browse/" + id,
-				Status: status, Done: isDone(status, t.Config) || text(object(object(fields["status"])["statusCategory"]), "key") == "done", DueDate: dateValueAt(fields["duedate"], p.Timezone), Assignees: names, Fields: fields, UpdatedAt: time.Now().UTC()})
-		}
-		start += len(rows)
-		if start >= integer(data, "total", start) || len(rows) == 0 {
-			return fetchResult{items, incremental}, nil
-		}
-	}
-	return fetchResult{}, errors.New("Jira 超过一万条，请缩小 JQL 范围")
-}
-
 func (s *Service) sheetTabs(ctx context.Context, owner, identity, token string) ([]map[string]any, error) {
 	data, err := s.Feishu(ctx, owner, identity, "GET", "/open-apis/sheets/v3/spreadsheets/"+token+"/sheets/query", nil, nil)
 	if err != nil {
@@ -214,6 +157,15 @@ func (s *Service) fetchSheet(ctx context.Context, t Target, p Profile) ([]Item, 
 	return s.fetchSheetRows(ctx, t, p, false)
 }
 func (s *Service) fetchSheetRows(ctx context.Context, t Target, p Profile, contentRead bool) ([]Item, error) {
+	var readErr error
+	ctx, _, readErr = s.targetReadContext(ctx, t)
+	if readErr != nil {
+		return nil, readErr
+	}
+	p = readProfile(ctx, p)
+	if boolean(t.Config, "discover_wiki_siblings", false) {
+		return s.fetchSiblingSheets(ctx, t, p, contentRead)
+	}
 	identity := text(t.Config, "identity")
 	kind, token, _, err := s.resolveRef(ctx, t.OwnerID, identity, t.URL)
 	if err != nil {
@@ -264,6 +216,25 @@ func (s *Service) fetchSheetRows(ctx context.Context, t Target, p Profile, conte
 		}
 		rows := array(object(data["valueRange"])["values"])
 		header := integer(t.Config, "header_row", 1) - 1
+		if boolean(t.Config, "auto_header", false) {
+			personCols := stringsOf(t.Config["person_columns"])
+			if len(personCols) == 0 {
+				personCols = []string{"负责人", "开发人", "验收人"}
+			}
+			for i, row := range rows[:min(len(rows), 20)] {
+				found := false
+				for _, cell := range array(row) {
+					if contains(personCols, cellText(cell)) {
+						found = true
+						break
+					}
+				}
+				if found {
+					header = i
+					break
+				}
+			}
+		}
 		if header < 0 || header >= len(rows) {
 			return nil, errors.New("表头行超出读取范围")
 		}
@@ -288,11 +259,18 @@ func (s *Service) fetchSheetRows(ctx context.Context, t Target, p Profile, conte
 				}
 			}
 			if !has {
+				if boolean(t.Config, "skip_unmatched_sheets", false) && boolean(t.Config, "discover_sheets", false) {
+					continue
+				}
 				return nil, errors.New("工作表缺少配置的人员列，请检查表头与字段映射")
 			}
 		}
 		idCol := valueOr(text(t.Config, "id_column"), "单号")
 		titleCol := valueOr(text(t.Config, "title_column"), "标题")
+		if i := integer(t.Config, "title_column_index", 0); i > 0 && i <= len(labels) {
+			titleCol = labels[i-1]
+		}
+		occurrences := map[string]int{}
 		statusCol := valueOr(text(t.Config, "status_column"), "状态")
 		dueCol := valueOr(text(t.Config, "due_column"), "截止日期")
 		for rowIndex, row := range rows[header+1:] {
@@ -326,14 +304,23 @@ func (s *Service) fetchSheetRows(ctx context.Context, t Target, p Profile, conte
 			if external == "" {
 				external = digest([]any{title, people})[:24]
 			}
+			if boolean(t.Config, "duplicate_occurrence", false) && !contentRead {
+				occurrences[external]++
+				external = external + ":" + strconv.Itoa(occurrences[external])
+			}
 			itemID := t.ID + ":" + id + ":" + external
 			if seen[itemID] {
 				return nil, fmt.Errorf("工作表 %s 存在重复标识，请配置唯一标识列（数据行 %d）", text(tab, "title"), rowIndex+header+2)
 			}
 			seen[itemID] = true
 			status := text(fields, statusCol)
-			items = append(items, Item{ID: itemID, TargetID: t.ID, Source: "sheet", ExternalID: external, Title: title, URL: "https://feishu.cn/sheets/" + token + "?sheet=" + id,
-				Status: status, Done: isDone(status, t.Config), DueDate: dateValueAt(fields[dueCol], p.Timezone), Assignees: people, Fields: fields, UpdatedAt: time.Now().UTC()})
+			meta := sheetMetadata(region, rowIndex+header+1, labels, text(tab, "title"), stringsOf(t.Config["notify_fields"]))
+			link, _ := url.Parse(t.URL)
+			query := link.Query()
+			query.Set("sheet", id)
+			link.RawQuery = query.Encode()
+			items = append(items, Item{ID: itemID, TargetID: t.ID, Source: "sheet", ExternalID: external, Title: title, URL: link.String(),
+				Status: status, Done: isDone(status, t.Config), DueDate: dateValueAt(fields[dueCol], p.Timezone), Assignees: people, Fields: fields, Sheet: meta, UpdatedAt: time.Now().UTC()})
 		}
 	}
 	for _, id := range selected {

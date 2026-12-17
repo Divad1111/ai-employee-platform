@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/ai-employee-platform/server/internal/backup/internal/disk"
 )
 
 var (
@@ -66,7 +68,7 @@ func (l *LocalDestination) TestConnection(_ context.Context) error {
 	return nil
 }
 
-func (l *LocalDestination) Put(_ context.Context, backupID string, reader io.Reader, _ int64) (string, error) {
+func (l *LocalDestination) Put(_ context.Context, backupID string, reader io.Reader, size int64) (string, error) {
 	if err := os.MkdirAll(l.baseDir, 0o750); err != nil {
 		return "", fmt.Errorf("创建存储目录失败: %w", err)
 	}
@@ -81,7 +83,13 @@ func (l *LocalDestination) Put(_ context.Context, backupID string, reader io.Rea
 		return "", fmt.Errorf("创建临时备份文件失败: %w", err)
 	}
 
-	_, copyErr := io.Copy(f, reader)
+	n, copyErr := io.Copy(disk.NewWriter(f), reader)
+	if copyErr == nil && size >= 0 && n != size {
+		copyErr = io.ErrUnexpectedEOF
+	}
+	if copyErr == nil {
+		copyErr = f.Sync()
+	}
 	closeErr := f.Close()
 	if copyErr != nil {
 		_ = os.Remove(tmpPath)

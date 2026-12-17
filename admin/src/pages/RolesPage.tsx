@@ -1,13 +1,13 @@
 /**
  * 角色与权限矩阵（§23）— 默认折叠，可新建/删除自定义角色
  */
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { apiDelete, apiGet, apiPatch } from '../api/client'
 import { ConfirmDialog } from '../components/ConfirmDialog'
 import { IconPlus } from '../components/Icons'
 import { SearchableSelect } from '../components/SearchableSelect'
-import { permLabel, roleDisplayName, SCOPE_LABEL, SCOPE_OPTIONS } from '../lib/rbacLabels'
+import { permLabel, roleDisplayName, SCOPE_LABEL, permissionScopes } from '../lib/rbacLabels'
 import { usePerm } from '../stores/permissions'
 
 const BUILTIN_ROLES = new Set(['SUPER_ADMIN', 'ADMIN', 'OPERATOR', 'USER', 'VIEWER'])
@@ -25,8 +25,11 @@ function grantScope(g: Grant) {
 }
 
 export function RolesPage() {
-  const { canAll } = usePerm()
-  const canCreate = canAll('role.create') || canAll('role.update')
+  const { canAll, roles: myRoles, refreshPermissions } = usePerm()
+  const canCreate = canAll('role.create')
+  const canUpdate = canAll('role.update')
+  const [query, setQuery] = useState('')
+  const [pending, setPending] = useState(false)
   const canDelete = canAll('role.delete')
   const [roles, setRoles] = useState<Role[]>([])
   const [permMap, setPermMap] = useState<Record<string, string>>({})
@@ -37,11 +40,6 @@ export function RolesPage() {
   const [open, setOpen] = useState<Record<string, boolean>>({})
   const [deleteTarget, setDeleteTarget] = useState<Role | null>(null)
   const [deleting, setDeleting] = useState(false)
-
-  const scopeOptions = useMemo(
-    () => SCOPE_OPTIONS.map((o) => ({ value: o.value, label: o.label })),
-    [],
-  )
 
   const load = async () => {
     setLoading(true)
@@ -71,14 +69,19 @@ export function RolesPage() {
   }
 
   const updateScope = async (role: string, permission: string, scope: string) => {
-    if (!permission) return
+    if (!permission || !canUpdate || pending) return
+    setPending(true)
+    setErr('')
     setMsg('')
     try {
       await apiPatch(`/roles/${encodeURIComponent(role)}/permissions`, { permission, scope })
+      if (myRoles.includes(role)) refreshPermissions()
       setMsg(`已更新 ${roleDisplayName(role)} / ${permLabel(permission, permMap[permission])} → ${SCOPE_LABEL[scope] || scope}`)
       await load()
     } catch (ex: unknown) {
       setErr(ex instanceof Error ? ex.message : String(ex))
+    } finally {
+      setPending(false)
     }
   }
 
@@ -117,8 +120,12 @@ export function RolesPage() {
       {msg ? <p className="muted">{msg}</p> : null}
       {loading && !roles.length ? <p className="muted">加载中…</p> : null}
 
+      <input type="search" aria-label="筛选权限" placeholder="按权限名称或权限码筛选" value={query} onChange={e => setQuery(e.target.value)} style={{ marginBottom: 16, width: 'min(100%, 28rem)' }} />
       {roles.map((role) => {
-        const grants = [...(role.grants || [])].sort((a, b) => grantCode(a).localeCompare(grantCode(b)))
+        const granted = new Map((role.grants || []).map(g => [grantCode(g), grantScope(g)]))
+        const codes = role.name === 'SUPER_ADMIN' ? ['*'] : [...new Set([...Object.keys(permMap), ...granted.keys()])].sort()
+        const grants = codes.filter(code => code === '*' || permLabel(code, permMap[code]).toLowerCase().includes(query.trim().toLowerCase()))
+          .map(code => ({ code, scope: granted.get(code) || 'NONE' }))
         const expanded = !!open[role.name]
         const builtin = BUILTIN_ROLES.has(role.name)
         return (
@@ -130,7 +137,7 @@ export function RolesPage() {
                   <span className="badge" style={{ fontWeight: 500 }}>{role.name}</span>
                 </h2>
                 <p style={{ margin: '0.35rem 0 0' }}>
-                  {role.description || '—'} · {grants.length} 项权限
+                  {role.description || '—'} · {role.name === 'SUPER_ADMIN' ? '全部权限' : '已授权 ' + [...granted.values()].filter(scope => scope !== 'NONE').length + ' / ' + codes.length + ' 项'}
                   {!expanded ? ' · 点击右上角展开' : ''}
                 </p>
               </div>
@@ -186,8 +193,8 @@ export function RolesPage() {
                               <SearchableSelect
                                 value={scope}
                                 onChange={(v) => void updateScope(role.name, code, v)}
-                                options={scopeOptions}
-                                disabled={!code}
+                                options={permissionScopes(code)}
+                                disabled={!canUpdate || pending || !code}
                                 placeholder="选择作用范围…"
                               />
                             )}
@@ -196,7 +203,7 @@ export function RolesPage() {
                       )
                     })}
                     {!grants.length ? (
-                      <tr><td colSpan={3} className="empty-tip">该角色暂无权限赋权</td></tr>
+                      <tr><td colSpan={3} className="empty-tip">没有匹配的权限</td></tr>
                     ) : null}
                   </tbody>
                 </table>

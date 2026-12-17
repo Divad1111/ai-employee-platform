@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/ai-employee-platform/server/internal/automation"
 	"github.com/ai-employee-platform/server/internal/eventbus"
 	"github.com/ai-employee-platform/server/internal/feishu"
 	"github.com/ai-employee-platform/server/internal/job"
@@ -62,7 +63,18 @@ func (s *Service) GetChat(jobID string) string {
 
 // OnJobTerminal Job 终态回调。
 func (s *Service) OnJobTerminal(ctx context.Context, j *job.Job) error {
+	return s.DispatchTerminal(ctx, j, nil)
+}
+
+// DispatchTerminal 保留状态广播和日历推进，同一会话只发送一张结果卡片。
+func (s *Service) DispatchTerminal(ctx context.Context, j *job.Job, auto *automation.Service) error {
 	if j == nil {
+		return nil
+	}
+	if s == nil {
+		if auto != nil {
+			auto.OnJobTerminal(ctx, j)
+		}
 		return nil
 	}
 	if j.Status != job.StatusSuccess && j.Status != job.StatusFailed &&
@@ -90,11 +102,18 @@ func (s *Service) OnJobTerminal(ctx context.Context, j *job.Job) error {
 	s.mu.Lock()
 	managed := s.conversationManaged
 	s.mu.Unlock()
+	if auto != nil {
+		if delivered := auto.NotifyTerminal(ctx, j, summary); delivered != "" && delivered == chat {
+			return nil
+		}
+	}
 	if managed != nil && managed(ctx, j.ID) {
 		return nil
 	}
 	if s.Feishu != nil {
-		return s.Feishu.NotifyJobResult(ctx, chat, j.ID, j.Status, summary)
+		return s.Feishu.NotifyTask(ctx, chat, feishu.TaskNotice{
+			JobID: j.ID, Status: j.Status, Summary: summary, StartedAt: j.StartedAt, CompletedAt: j.CompletedAt,
+		})
 	}
 	return nil
 }

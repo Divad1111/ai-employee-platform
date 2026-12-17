@@ -47,7 +47,7 @@ func chatCommandSpecs() []commandSpec {
 
 func commandHelpMarkdown() string {
 	var b strings.Builder
-	b.WriteString("**机器人命令:**\n")
+	b.WriteString("**可用命令**\n")
 	for _, spec := range chatCommandSpecs() {
 		fmt.Fprintf(&b, "• `%s` — %s\n", spec.usage, spec.description)
 	}
@@ -114,10 +114,10 @@ func (s *Service) sendCommandReply(ctx context.Context, chatID, content string) 
 		return nil
 	}
 	// Leave room for card JSON and keep large workstation model catalogues usable.
-	if runes := []rune(content); len(runes) > 10000 {
-		content = string(runes[:10000]) + "\n…内容过长, 请用 /model 指定员工查询。"
-	}
-	return s.Sender.Send(ctx, Reply{ChatID: chatID, Content: NewMarkdownCard("员工助手", CardTemplateBlue, content, "AI Employee 企业员工协同平台").MustJSON()})
+	card := NewCard("员工助手", CardTemplateBlue, "", "")
+	card.Add(CardElement{"tag": "markdown", "content": limitMarkdown(content, 28000, "\n…内容过长，请用 /model 指定员工查询。")})
+	card.Footer("AI Employee  ·  命令与帮助")
+	return s.Sender.Send(ctx, Reply{ChatID: chatID, Content: card.MustJSON()})
 }
 
 func withSenderOpenID(content, openID string) string {

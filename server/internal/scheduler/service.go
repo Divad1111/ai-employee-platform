@@ -69,6 +69,8 @@ type Service struct {
 	Maintenance func(context.Context, string) (bool, error)
 	// AuthorizeAssignment 在实际派发时复核当前用户和节点授权。
 	AuthorizeAssignment func(context.Context, *job.Job, *employee.Employee, string) error
+	// PrepareNotifications may add a short-lived, job-specific capability to the built-in workflow MCP.
+	PrepareNotifications func(context.Context, *job.Job, string, *aiev1.StartJobPayload, string) error
 	// OnTerminal 调度器自行把任务打到终态时回调，用于向飞书回执失败。
 	OnTerminal         func(ctx context.Context, j *job.Job)
 	WorkflowMCP        *workflowmcp.Service
@@ -257,6 +259,11 @@ func (s *Service) ScheduleJob(ctx context.Context, jobID string) (scheduled *job
 			return j, err
 		}
 	}
+	if startJob != nil && s.FullPusher != nil && s.PrepareNotifications != nil {
+		if err := s.PrepareNotifications(ctx, j, emp.OwnerUserID, startJob, s.MCPPublicURL); err != nil {
+			return j, err
+		}
+	}
 	var conversationContext string
 	if s.Pusher != nil {
 		if ctxProvider, ok := s.TaskQueue.(taskQueueContext); ok {
@@ -275,7 +282,7 @@ func (s *Service) ScheduleJob(ctx context.Context, jobID string) (scheduled *job
 	if _, err = s.Jobs.Transition(ctx, jobID, job.StatusAssigned, "scheduler", "", map[string]string{"workstation_id": wsID}); err != nil {
 		return nil, err
 	}
-	if err := s.Jobs.BindWorkstation(ctx, jobID, wsID); err != nil {
+	if err := s.Jobs.BindAssignment(ctx, jobID, wsID, workspaceID); err != nil {
 		return nil, err
 	}
 	j, err = s.Jobs.Get(ctx, jobID)
@@ -480,14 +487,17 @@ func (s *Service) Tick(ctx context.Context) (scheduled int) {
 				continue
 			}
 			if now.Sub(startedAt) > 60*time.Second {
-				uj, terr := s.Jobs.Transition(ctx, j.ID, job.StatusFailed, "scheduler", "", map[string]string{
+				uj, terr := s.Jobs.TransitionFrom(ctx, j.ID, job.StatusStarting, job.StatusFailed, "scheduler", "", map[string]string{
 					"reason": "工作站节点启动超时 (60s 无响应)",
 					"error":  "工作站节点启动超时 (60s 无响应)",
 				})
+				if terr != nil || uj == nil {
+					continue
+				}
 				if j.WorkstationID != "" {
 					s.Release(j.WorkstationID)
 				}
-				if terr == nil && uj != nil && s.OnTerminal != nil {
+				if s.OnTerminal != nil {
 					s.OnTerminal(ctx, uj)
 				}
 			}

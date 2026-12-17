@@ -15,6 +15,7 @@ type Profile struct {
 	MeegoPluginID    string     `json:"meego_plugin_id"`
 	MeegoExpiresAt   *time.Time `json:"meego_expires_at,omitempty"`
 	FeishuAppID      string     `json:"feishu_app_id"`
+	OAuthAppID       string     `json:"oauth_app_id,omitempty"`
 	FeishuOpenID     string     `json:"feishu_open_id"`
 	FeishuName       string     `json:"feishu_name"`
 	Scopes           string     `json:"scopes"`
@@ -46,6 +47,9 @@ type ProfileInput struct {
 }
 
 type Target struct {
+	SourceID        string         `json:"source_id,omitempty"`
+	AppReadAllowed  bool           `json:"app_read_allowed,omitempty"`
+	MigrationNote   string         `json:"migration_note,omitempty"`
 	ID              string         `json:"id"`
 	OwnerID         string         `json:"owner_id"`
 	Name            string         `json:"name"`
@@ -67,39 +71,51 @@ type Condition struct {
 	Value    string `json:"value"`
 }
 type Rule struct {
-	ID               string      `json:"id"`
-	Name             string      `json:"name"`
-	Enabled          bool        `json:"enabled"`
-	Priority         int         `json:"priority"`
-	Source           string      `json:"source"`
-	TargetID         string      `json:"target_id"`
-	Match            string      `json:"match"` // all | any
-	Conditions       []Condition `json:"conditions"`
-	Action           string      `json:"action"` // record | instant | batched
-	AggregateMinutes int         `json:"aggregate_minutes"`
+	LegacyWhen       map[string]any `json:"legacy_when,omitempty"`
+	MigrationNote    string         `json:"migration_note,omitempty"`
+	ID               string         `json:"id"`
+	Name             string         `json:"name"`
+	Enabled          bool           `json:"enabled"`
+	Priority         int            `json:"priority"`
+	Source           string         `json:"source"`
+	TargetID         string         `json:"target_id"`
+	Match            string         `json:"match"` // all | any
+	Conditions       []Condition    `json:"conditions"`
+	Action           string         `json:"action"` // record | instant | batched
+	AggregateMinutes int            `json:"aggregate_minutes"`
 }
 
 type Item struct {
-	ID         string         `json:"id"`
-	TargetID   string         `json:"target_id"`
-	Source     string         `json:"source"`
-	ExternalID string         `json:"external_id"`
-	Title      string         `json:"title"`
-	URL        string         `json:"url"`
-	Status     string         `json:"status"`
-	Done       bool           `json:"done"`
-	DueDate    string         `json:"due_date"`
-	Assignees  []string       `json:"assignees"`
-	Fields     map[string]any `json:"fields"`
-	Content    string         `json:"content,omitempty"`
-	UpdatedAt  time.Time      `json:"updated_at"`
+	Sheet        *SheetMetadata    `json:"sheet,omitempty"`
+	JiraHistory  []JiraHistory     `json:"jira_history,omitempty"`
+	FieldNames   map[string]string `json:"field_names,omitempty"`
+	ReadIdentity string            `json:"read_identity,omitempty"`
+	ID           string            `json:"id"`
+	TargetID     string            `json:"target_id"`
+	Source       string            `json:"source"`
+	ExternalID   string            `json:"external_id"`
+	Title        string            `json:"title"`
+	URL          string            `json:"url"`
+	Status       string            `json:"status"`
+	Done         bool              `json:"done"`
+	DueDate      string            `json:"due_date"`
+	Assignees    []string          `json:"assignees"`
+	Fields       map[string]any    `json:"fields"`
+	Content      string            `json:"content,omitempty"`
+	UpdatedAt    time.Time         `json:"updated_at"`
 }
 type Snapshot struct {
-	Items     []Item    `json:"items"`
-	ScannedAt time.Time `json:"scanned_at"`
-	Version   int       `json:"version"`
+	// Only internal subscription rows carry a reference. Public views hydrate
+	// the matching revision under the subscriber's own target identifiers.
+	Shared    *snapshotRef `json:"shared,omitempty"`
+	Items     []Item       `json:"items"`
+	ScannedAt time.Time    `json:"scanned_at"`
+	Version   int          `json:"version"`
 }
 type Event struct {
+	LeftScope     bool           `json:"left_scope,omitempty"`
+	Actor         string         `json:"actor,omitempty"`
+	ChangeDetails []FieldChange  `json:"change_details,omitempty"`
 	ID            string         `json:"id"`
 	Item          Item           `json:"item"`
 	Kind          string         `json:"event_kind"`
@@ -111,23 +127,29 @@ type Event struct {
 	Action        string         `json:"action"`
 }
 type Run struct {
-	ID            string    `json:"id"`
-	TargetID      string    `json:"target_id"`
-	TargetName    string    `json:"target_name"`
-	Source        string    `json:"source"`
-	Preview       bool      `json:"preview"`
-	Status        string    `json:"status"`
-	StartedAt     time.Time `json:"started_at"`
-	FinishedAt    time.Time `json:"finished_at"`
-	NextAt        time.Time `json:"next_at"`
-	ConfigVersion int       `json:"config_version"`
-	Count         int       `json:"count"`
-	Changes       int       `json:"changes"`
-	Error         string    `json:"error,omitempty"`
-	Events        []Event   `json:"events"`
-	Samples       []Item    `json:"samples"`
+	Retry           *ScanRetry `json:"retry,omitempty"`
+	CollectionMode  string     `json:"collection_mode,omitempty"`
+	SourceScannedAt *time.Time `json:"source_scanned_at,omitempty"`
+	ReadIdentity    string     `json:"read_identity,omitempty"`
+	ID              string     `json:"id"`
+	TargetID        string     `json:"target_id"`
+	TargetName      string     `json:"target_name"`
+	Source          string     `json:"source"`
+	Preview         bool       `json:"preview"`
+	Status          string     `json:"status"`
+	StartedAt       time.Time  `json:"started_at"`
+	FinishedAt      time.Time  `json:"finished_at"`
+	NextAt          time.Time  `json:"next_at"`
+	ConfigVersion   int        `json:"config_version"`
+	Count           int        `json:"count"`
+	Changes         int        `json:"changes"`
+	Error           string     `json:"error,omitempty"`
+	EventIDs        []string   `json:"event_ids,omitempty"`
+	Events          []Event    `json:"events,omitempty"`
+	Samples         []Item     `json:"samples,omitempty"`
 }
 type Delivery struct {
+	Linked   bool      `json:"linked,omitempty"`
 	ID       string    `json:"id"`
 	Events   []Event   `json:"events"`
 	Status   string    `json:"status"`

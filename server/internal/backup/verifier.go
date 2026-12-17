@@ -6,8 +6,10 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"github.com/ai-employee-platform/server/internal/backup/destination"
+	"io"
 	"os"
+
+	"github.com/ai-employee-platform/server/internal/backup/destination"
 )
 
 var ErrChecksumMismatch = errors.New("备份校验失败：SHA-256 校验和不匹配")
@@ -31,19 +33,15 @@ func VerifyArtifact(ctx context.Context, dest destination.BackupDestination, id,
 		return nil, err
 	}
 	defer reader.Close()
-	raw, err := readBounded(reader, MaxArtifactBytes)
-	if err != nil {
-		return nil, err
-	}
 	stage, err := os.MkdirTemp("", "aie-verify-*")
 	if err != nil {
 		return nil, err
 	}
 	defer os.RemoveAll(stage)
 	report := &VerificationReport{BackupID: id, ExpectedHash: expected}
-	sum := sha256.Sum256(raw)
-	report.Checksum = hex.EncodeToString(sum[:])
-	manifest, err := unpackVerified(ctx, raw, expected, "", id, stage, crypto)
+	sum := sha256.New()
+	manifest, err := unpackVerified(ctx, io.TeeReader(reader, sum), expected, "", id, stage, crypto)
+	report.Checksum = hex.EncodeToString(sum.Sum(nil))
 	if err != nil {
 		return report, err
 	}

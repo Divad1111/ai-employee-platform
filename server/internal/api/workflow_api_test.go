@@ -149,9 +149,20 @@ This is a test architecture doc.
 
 func TestUnifiedSearchAPI(t *testing.T) {
 	h, tok := setupAPI(t)
-	code, body := doJSON(t, h, "GET", "/api/workflow-mcp/search?q=test", tok, nil)
-	if code != 200 {
-		t.Fatalf("unified search failed: %d %v", code, body)
+	const path = "project/sg/bug-patterns.md"
+	code, body := doJSON(t, h, "POST", "/api/workflow-mcp/knowledge", tok, map[string]string{
+		"path":    path,
+		"content": "---\ntitle: SG 客户端 Bug 范式库（32 条）\n---\n异常处理",
+	})
+	if code != http.StatusCreated {
+		t.Fatalf("create knowledge failed: %d %v", code, body)
+	}
+	for _, q := range []string{"Bug", "BUG", "patterns"} {
+		code, body = doJSON(t, h, "GET", "/api/workflow-mcp/search?q="+q, tok, nil)
+		docs, _ := body["knowledge"].([]any)
+		if code != http.StatusOK || len(docs) != 1 || docs[0].(map[string]any)["path"] != path {
+			t.Fatalf("unified search %q failed: %d %v", q, code, body)
+		}
 	}
 }
 

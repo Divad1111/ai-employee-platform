@@ -1,6 +1,7 @@
 /**
  * 应用路由：登录守卫 + 业务页（对齐设计文档 §8）。
  */
+import { useSyncExternalStore } from 'react'
 import { BrowserRouter, Navigate, Outlet, Route, Routes } from 'react-router-dom'
 import { AppShell } from '../components/AppShell'
 import { ApprovalsPage } from '../pages/ApprovalsPage'
@@ -32,11 +33,12 @@ import { UserDetailPage } from '../pages/UserDetailPage'
 import { RolesPage } from '../pages/RolesPage'
 import { RoleCreatePage } from '../pages/RoleCreatePage'
 import { QuotasPage } from '../pages/QuotasPage'
-import { isAuthenticated } from '../stores/session'
+import { isAuthenticated, onSessionExpired } from '../stores/session'
 import { PermissionProvider } from '../stores/permissions'
 
 function RequireAuth() {
-  if (!isAuthenticated()) {
+  const authenticated = useSyncExternalStore(onSessionExpired, isAuthenticated)
+  if (!authenticated) {
     return <Navigate to="/login" replace />
   }
   return (

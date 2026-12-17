@@ -100,7 +100,7 @@ func (s *Service) request(ctx context.Context, method, endpoint, bearer string, 
 	}
 	var out map[string]any
 	if json.Unmarshal(b, &out) != nil {
-		return nil, fmt.Errorf("上游返回了非 JSON 响应（HTTP %d）", resp.StatusCode)
+		return nil, &upstreamError{resp.StatusCode, fmt.Sprintf("上游返回了非 JSON 响应（HTTP %d）", resp.StatusCode)}
 	}
 	code := integer(out, "code", 0)
 	if code == 0 {
@@ -110,7 +110,7 @@ func (s *Service) request(ctx context.Context, method, endpoint, bearer string, 
 		code = integer(out, "err", 0)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 || code != 0 || out["error"] != nil {
-		return nil, fmt.Errorf("上游请求失败（HTTP %d，code=%d）；请检查当前身份、授权范围和资源权限", resp.StatusCode, code)
+		return nil, &upstreamError{resp.StatusCode, fmt.Sprintf("上游请求失败（HTTP %d，code=%d），请检查当前身份、授权范围和资源权限", resp.StatusCode, code)}
 	}
 	return out, nil
 }
@@ -130,11 +130,19 @@ func (s *Service) app(ctx context.Context, p Profile, c Credentials) (string, st
 
 type oauthState struct {
 	Owner       string    `json:"owner"`
+	AccountOnly bool      `json:"account_only,omitempty"`
 	BrowserHash string    `json:"browser_hash"`
 	Redirect    string    `json:"redirect"`
 	AppID       string    `json:"app_id"`
 	Verifier    string    `json:"verifier"`
 	Expires     time.Time `json:"expires"`
+}
+
+func (s *Service) oauthApp(ctx context.Context, p Profile, c Credentials) (string, string, error) {
+	if s.PlatformApp != nil {
+		return s.PlatformApp()
+	}
+	return s.app(ctx, p, c)
 }
 
 func (s *Service) BeginOAuth(ctx context.Context, owner, redirect, browser string) (string, error) {
@@ -149,24 +157,49 @@ func (s *Service) BeginOAuth(ctx context.Context, owner, redirect, browser strin
 	if err != nil {
 		return "", err
 	}
-	appID, _, err := s.app(ctx, p, c)
+	appID, _, err := s.oauthApp(ctx, p, c)
 	if err != nil {
 		return "", err
-	}
-	if appID == "" {
-		return "", errors.New("飞书应用未配置")
 	}
 	if strings.TrimSpace(p.Scopes) == "" {
 		return "", errors.New("请选择本次需要授权的飞书权限范围")
 	}
+	return s.beginOAuth(ctx, owner, redirect, browser, appID, p.Scopes, false)
+}
+
+func (s *Service) BeginAccountBinding(ctx context.Context, owner, redirect, browser string) (string, error) {
+	if err := s.active(ctx, owner); err != nil {
+		return "", err
+	}
+	if s.PlatformApp == nil {
+		return "", errors.New("平台飞书应用未配置")
+	}
+	id, _, err := s.PlatformApp()
+	if err != nil {
+		return "", err
+	}
+	return s.beginOAuth(ctx, owner, redirect, browser, id, "", true)
+}
+
+func (s *Service) beginOAuth(ctx context.Context, owner, redirect, browser, appID, scopes string, accountOnly bool) (string, error) {
+	if appID == "" || browser == "" {
+		return "", errors.New("飞书应用未配置或浏览器会话无效")
+	}
 	state, verifier := randomID(), randomID()
-	o := oauthState{owner, digest(browser), redirect, appID, verifier, time.Now().Add(10 * time.Minute)}
+	if accountOnly {
+		state = "account." + state
+	}
+	o := oauthState{Owner: owner, AccountOnly: accountOnly, BrowserHash: digest(browser), Redirect: redirect,
+		AppID: appID, Verifier: verifier, Expires: time.Now().Add(10 * time.Minute)}
 	if err := s.Store.Commit(ctx, []Record{record("_oauth", "state", digest(state), o)}); err != nil {
 		return "", err
 	}
 	sum := sha256.Sum256([]byte(verifier))
 	q := url.Values{"client_id": {appID}, "redirect_uri": {redirect}, "response_type": {"code"}, "state": {state},
-		"scope": {strings.Join(strings.Fields(p.Scopes), " ")}, "code_challenge": {base64.RawURLEncoding.EncodeToString(sum[:])}, "code_challenge_method": {"S256"}}
+		"code_challenge": {base64.RawURLEncoding.EncodeToString(sum[:])}, "code_challenge_method": {"S256"}}
+	if !accountOnly {
+		q.Set("scope", strings.Join(strings.Fields(scopes), " "))
+	}
 	return s.AuthorizeURL + "?" + q.Encode(), nil
 }
 
@@ -186,15 +219,21 @@ func (s *Service) CompleteOAuth(ctx context.Context, state, code, browser string
 	if _, err = s.Store.Take(ctx, "_oauth", "state", digest(state)); err != nil {
 		return "", errors.New("授权回调已使用")
 	}
-	p, err := s.Profile(ctx, o.Owner)
-	if err != nil {
-		return "", err
+	var p Profile
+	var c Credentials
+	if !o.AccountOnly {
+		p, err = s.Profile(ctx, o.Owner)
+		if err != nil {
+			return "", err
+		}
+		c, err = s.credentials(ctx, p)
+		if err != nil {
+			return "", err
+		}
+	} else if s.PlatformApp == nil {
+		return "", errors.New("平台飞书应用未配置")
 	}
-	c, err := s.credentials(ctx, p)
-	if err != nil {
-		return "", err
-	}
-	id, appSecret, err := s.app(ctx, p, c)
+	id, appSecret, err := s.oauthApp(ctx, p, c)
 	if err != nil {
 		return "", err
 	}
@@ -209,6 +248,14 @@ func (s *Service) CompleteOAuth(ctx context.Context, state, code, browser string
 	}
 	if err = s.acceptToken(ctx, &p, &c, data); err != nil {
 		return "", err
+	}
+	if o.AccountOnly {
+		account := FeishuAccount{AppID: id, OpenID: p.FeishuOpenID, Name: p.FeishuName}
+		return o.Owner, s.Store.Commit(ctx, []Record{record(o.Owner, accountKind, "self", account)})
+	}
+	p.OAuthAppID = id
+	if s.PlatformApp != nil {
+		p.FeishuAppID, c.AppSecret = "", ""
 	}
 	return o.Owner, s.saveProfile(ctx, p, &c)
 }
@@ -254,6 +301,8 @@ func (s *Service) acceptToken(ctx context.Context, p *Profile, c *Credentials, d
 	return nil
 }
 
+var errPersonalAuthorization = errors.New("个人飞书授权不可用")
+
 func (s *Service) accessToken(ctx context.Context, owner, identity string) (string, error) {
 	if err := s.active(ctx, owner); err != nil {
 		return "", err
@@ -287,7 +336,17 @@ func (s *Service) accessToken(ctx context.Context, owner, identity string) (stri
 		return "", errors.New("identity 只能为 user 或 app")
 	}
 	if c.AccessToken == "" || p.FeishuOpenID == "" {
-		return "", errors.New("请先在个人设置中授权飞书用户身份")
+		return "", fmt.Errorf("请先在个人设置中授权飞书用户身份：%w", errPersonalAuthorization)
+	}
+	if s.PlatformApp != nil {
+		id, _, e := s.PlatformApp()
+		grantApp := p.OAuthAppID
+		if grantApp == "" {
+			grantApp = p.FeishuAppID
+		}
+		if e != nil || (grantApp != "" && grantApp != id) {
+			return "", fmt.Errorf("平台飞书应用已改变，请重新连接我的飞书账号：%w", errPersonalAuthorization)
+		}
 	}
 	if p.ExpiresAt != nil && time.Until(*p.ExpiresAt) > 2*time.Minute {
 		return c.AccessToken, nil
@@ -306,15 +365,15 @@ func (s *Service) accessToken(ctx context.Context, owner, identity string) (stri
 		return "", err
 	}
 	if c.AccessToken == "" {
-		return "", errors.New("飞书授权已断开")
+		return "", fmt.Errorf("飞书授权已断开：%w", errPersonalAuthorization)
 	}
 	if p.ExpiresAt != nil && time.Until(*p.ExpiresAt) > 2*time.Minute {
 		return c.AccessToken, nil
 	}
 	if c.RefreshToken == "" || p.RefreshExpiresAt != nil && time.Now().After(*p.RefreshExpiresAt) {
-		return "", errors.New("飞书个人授权已过期，请重新授权")
+		return "", fmt.Errorf("飞书个人授权已过期，请重新授权：%w", errPersonalAuthorization)
 	}
-	id, appSecret, err := s.app(ctx, p, c)
+	id, appSecret, err := s.oauthApp(ctx, p, c)
 	if err != nil {
 		return "", err
 	}
@@ -336,7 +395,10 @@ func (s *Service) Feishu(ctx context.Context, owner, identity, method, path stri
 	if !strings.HasPrefix(path, "/open-apis/") || strings.Contains(path, "..") || strings.ContainsAny(path, "?#\\") {
 		return nil, errors.New("无效飞书资源路径")
 	}
-	token, err := s.accessToken(ctx, owner, identity)
+	token, scoped, err := s.scopedReadToken(ctx, owner, method, path)
+	if !scoped {
+		token, err = s.accessToken(ctx, owner, identity)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -344,9 +406,19 @@ func (s *Service) Feishu(ctx context.Context, owner, identity, method, path stri
 	if len(q) > 0 {
 		endpoint += "?" + q.Encode()
 	}
-	out, err := s.request(ctx, method, endpoint, token, nil, body)
-	if err != nil {
-		return nil, err
+	fetch := func() (map[string]any, error) {
+		out, err := s.request(ctx, method, endpoint, token, nil, body)
+		if err != nil {
+			return nil, err
+		}
+		return object(out["data"]), nil
 	}
-	return object(out["data"]), nil
+	// scopedReadToken above validates the current grant even on a cache hit.
+	batch, _ := ctx.Value(batchKey{}).(*readBatch)
+	v, _ := ctx.Value(readContextKey{}).(*readIdentity)
+	if batch != nil && scoped && v != nil && v.Kind == "app" && v.Grant.AppID != "" {
+		key := digest([]any{v.Grant.AppID, v.Grant.Fingerprint, method, endpoint, body})
+		return batch.get(ctx, key, fetch)
+	}
+	return fetch()
 }

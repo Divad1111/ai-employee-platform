@@ -17,15 +17,23 @@ import (
 )
 
 func (s *Service) Discover(ctx context.Context, t Target) (any, error) {
+	if t.Source == "jira" {
+		return nil, ErrJiraPolling
+	}
 	if err := s.active(ctx, t.OwnerID); err != nil {
 		return nil, err
+	}
+	var readErr error
+	ctx, _, readErr = s.targetReadContext(ctx, t)
+	if readErr != nil {
+		return nil, readErr
 	}
 	identity := text(t.Config, "identity")
 	kind, token, node, err := s.resolveRef(ctx, t.OwnerID, identity, t.URL)
 	if err != nil {
 		return nil, err
 	}
-	out := map[string]any{"type": kind, "token": token, "node": node, "identity": valueOr(identity, "user")}
+	out := map[string]any{"type": kind, "token": token, "node": node, "identity": valueOr(readKind(ctx), valueOr(identity, "user"))}
 	switch kind {
 	case "sheet", "sheets":
 		tabs, err := s.sheetTabs(ctx, t.OwnerID, identity, token)
@@ -42,6 +50,11 @@ func (s *Service) Discover(ctx context.Context, t Target) (any, error) {
 				return nil, err
 			}
 			out["sample_rows"] = object(data["valueRange"])["values"]
+			if readKind(ctx) == "app" {
+				rows := array(object(data["valueRange"])["values"])
+				end := min(len(rows), max(1, integer(t.Config, "header_row", 1)))
+				out["sample_rows"] = rows[:end]
+			}
 		}
 	case "base", "bitable":
 		data, err := s.Feishu(ctx, t.OwnerID, identity, "GET", "/open-apis/bitable/v1/apps/"+token+"/tables", nil, nil)
@@ -75,7 +88,7 @@ func (s *Service) PreviewRule(ctx context.Context, owner string, r Rule) ([]Even
 	if err != nil {
 		return nil, err
 	}
-	events, err := list[Event](ctx, s.Store, owner, "event")
+	events, err := visibleList[Event](ctx, s, owner, "event")
 	if err != nil {
 		return nil, err
 	}
@@ -96,11 +109,14 @@ func (s *Service) RetryDelivery(ctx context.Context, owner, id string) error {
 	if err != nil {
 		return err
 	}
-	if d.Status == "sent" {
-		return errors.New("已发送的通知不可重复重试")
+	if d.Status == "sent" || d.Status == "cancelled" {
+		return errors.New("已发送或取消的通知不可重试")
+	}
+	if _, err := s.deliveryEvents(ctx, owner, d); err != nil {
+		return errors.New("变更详情已过期或暂不可用")
 	}
 	d.Status, d.Error, d.Attempts, d.NextAt = "pending", "", 0, time.Now().UTC()
-	return s.Store.Commit(ctx, []Record{record(owner, "delivery", id, d)})
+	return s.Store.Commit(ctx, []Record{deliveryRecord(owner, d)})
 }
 
 // Webhooks are hints to re-read an authorized source. The durable scheduled
@@ -112,6 +128,9 @@ func (s *Service) Webhook(ctx context.Context, owner, target string, headers htt
 	t, err := load[Target](ctx, s.Store, owner, "target", target)
 	if err != nil {
 		return err
+	}
+	if t.Source == "jira" {
+		return ErrJiraPolling
 	}
 	if !t.Enabled {
 		return errors.New("目标已停用")
@@ -142,7 +161,43 @@ func (s *Service) Webhook(ctx context.Context, owner, target string, headers htt
 	} else if !ok {
 		return nil
 	}
-	return s.Store.Commit(ctx, []Record{record(owner, "schedule", target, time.Now().UTC())})
+	return s.wakeTarget(ctx, t)
+}
+
+// Push notifications cannot override a failing source's retry schedule.
+// Take the same lease as the scheduler, so a failed in-flight scan wins.
+func (s *Service) wakeTarget(ctx context.Context, t Target) error {
+	if s.public(t) {
+		spec, err := s.spec(ctx, t)
+		if err != nil {
+			return err
+		}
+		release, err := s.lock(ctx, "public-run:"+spec.ID, time.Minute)
+		if errors.Is(err, ErrBusy) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		defer release()
+		last, err := load[SourceRun](ctx, s.Store, "", "source_status", spec.ID)
+		if err != nil && !errors.Is(err, ErrNotFound) {
+			return err
+		}
+		if last.Status == "failed" && time.Now().Before(last.Next) {
+			return nil
+		}
+		_, err = s.RequestScan(ctx, t.OwnerID, t.ID)
+		return err
+	}
+	retry, err := load[ScanRetry](ctx, s.Store, t.OwnerID, "scan_retry", t.ID)
+	if err != nil && !errors.Is(err, ErrNotFound) {
+		return err
+	}
+	if time.Now().Before(retry.Next) {
+		return nil
+	}
+	return s.Store.Commit(ctx, []Record{record(t.OwnerID, "schedule", t.ID, time.Now().UTC())})
 }
 
 func (s *Service) Import(ctx context.Context, owner, kind, content string, apply bool) (any, error) {
@@ -273,6 +328,13 @@ func (s *Service) Import(ctx context.Context, owner, kind, content string, apply
 			t.OwnerID = owner
 			t.Version = 1
 			t.UpdatedAt = time.Now().UTC()
+			if s.public(*t) {
+				src, e := s.ensureSource(ctx, *t)
+				if e != nil {
+					return nil, e
+				}
+				t.SourceID = src.ID
+			}
 			records = append(records, record(owner, "target", t.ID, t))
 		}
 		for i := range rules {
@@ -302,7 +364,7 @@ func (s *Service) ObserveFeishuEvent(ctx context.Context, chatID, messageID stri
 		if s.active(ctx, row.Owner) != nil {
 			continue
 		}
-		_ = s.Store.Commit(ctx, []Record{record(row.Owner, "schedule", t.ID, time.Now().UTC())})
+		_ = s.wakeTarget(ctx, t)
 	}
 }
 

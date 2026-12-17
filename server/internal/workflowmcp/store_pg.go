@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -350,50 +351,44 @@ func (s *PostgresStore) SearchKnowledge(ctx context.Context, query, namespace st
 	if limit <= 0 {
 		limit = 10
 	}
-	tsq := TokenizeToTSQuery(query)
-	if tsq == "" {
+	query = strings.TrimSpace(query)
+	if query == "" {
 		return nil, nil
 	}
-	var rows *sql.Rows
-	var err error
-	if namespace == "" {
-		rows, err = s.db.QueryContext(ctx, `
-			SELECT d.id, d.title, d.source, d.path, d.metadata, c.content,
-			       ts_rank_cd(c.tsv, to_tsquery('simple', $1)) AS rank
-			FROM knowledge_chunks c
-			JOIN knowledge_docs d ON d.id = c.doc_id
-			WHERE c.tsv @@ to_tsquery('simple', $1)
-			ORDER BY rank DESC
-			LIMIT $2`, tsq, limit)
-	} else {
-		rows, err = s.db.QueryContext(ctx, `
-			SELECT d.id, d.title, d.source, d.path, d.metadata, c.content,
-			       ts_rank_cd(c.tsv, to_tsquery('simple', $1)) AS rank
-			FROM knowledge_chunks c
-			JOIN knowledge_docs d ON d.id = c.doc_id
-			WHERE c.tsv @@ to_tsquery('simple', $1) AND d.namespace = $2
-			ORDER BY rank DESC
-			LIMIT $3`, tsq, namespace, limit)
-	}
+	// 每篇只保留最相关的片段。标题或路径直接命中时优先展示，即使正文没有匹配。
+	rows, err := s.db.QueryContext(ctx, `
+		WITH best AS (
+			SELECT DISTINCT ON (doc_id) doc_id, chunk_index,
+			       ts_rank_cd(tsv, to_tsquery('simple', $1), 32) AS rank
+			FROM knowledge_chunks
+			WHERE tsv @@ to_tsquery('simple', $1)
+			ORDER BY doc_id, rank DESC, chunk_index
+		), candidates AS (
+			SELECT d.id, d.title, d.source, d.path, d.metadata, b.chunk_index, b.rank,
+			       strpos(lower(d.title), lower($2)) > 0 OR strpos(lower(d.path), lower($2)) > 0 AS direct
+			FROM knowledge_docs d
+			LEFT JOIN best b ON b.doc_id = d.id
+			WHERE $3 = '' OR d.namespace = $3
+		)
+		SELECT m.id, m.title, m.source, m.path, m.metadata, COALESCE(c.content, ''),
+		       m.direct::int + COALESCE(m.rank, 0) AS score
+		FROM candidates m
+		LEFT JOIN knowledge_chunks c ON c.doc_id = m.id AND c.chunk_index = COALESCE(m.chunk_index, 0)
+		WHERE m.direct OR m.rank IS NOT NULL
+		ORDER BY score DESC, m.id
+		LIMIT $4`, TokenizeToTSQuery(query), query, namespace, limit)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	var out []KnowledgeHit
-	seen := map[string]bool{}
 	for rows.Next() {
 		var h KnowledgeHit
 		var meta []byte
-		var rank float64
-		if err := rows.Scan(&h.ID, &h.Title, &h.Source, &h.Path, &meta, &h.Content, &rank); err != nil {
+		if err := rows.Scan(&h.ID, &h.Title, &h.Source, &h.Path, &meta, &h.Content, &h.Score); err != nil {
 			return nil, err
 		}
-		if seen[h.ID] {
-			continue
-		}
-		seen[h.ID] = true
 		_ = json.Unmarshal(meta, &h.Metadata)
-		h.Score = rank
 		out = append(out, h)
 	}
 	return out, rows.Err()

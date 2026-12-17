@@ -1435,7 +1435,8 @@ a:hover {
   to { transform: scale(1); opacity: 1; }
 }
 
-.error {
+.error,
+.banner-err {
   color: var(--danger);
   font-size: 0.86rem;
   margin: 0.5rem 0;
@@ -1445,7 +1446,8 @@ a:hover {
   border-left: 3px solid var(--danger);
 }
 
-.ok-msg {
+.ok-msg,
+.banner-ok {
   color: var(--success);
   font-size: 0.86rem;
   margin: 0.5rem 0;

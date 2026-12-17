@@ -252,9 +252,21 @@ func (d Deps) handleReindexKnowledge(w http.ResponseWriter, r *http.Request, ses
 
 func (d Deps) handleUnifiedSearch(w http.ResponseWriter, r *http.Request, _ *auth.Session) {
 	q := r.URL.Query().Get("q")
-	wf, _ := d.WorkflowMCP.SearchWorkflows(r.Context(), q, 10)
-	sk, _ := d.WorkflowMCP.SearchSkills(r.Context(), q, 10)
-	kn, _ := d.WorkflowMCP.SearchKnowledge(r.Context(), q, "", 10)
+	wf, err := d.WorkflowMCP.SearchWorkflows(r.Context(), q, 10)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "工作流搜索失败")
+		return
+	}
+	sk, err := d.WorkflowMCP.SearchSkills(r.Context(), q, 10)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "技能包搜索失败")
+		return
+	}
+	kn, err := d.WorkflowMCP.SearchKnowledge(r.Context(), q, "", 10)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "知识库搜索失败")
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"workflows": wf, "skills": sk, "knowledge": kn,
 	})

@@ -28,3 +28,40 @@
     grid-template-columns: 1fr;
   }
 }
+
+#feishu-account {
+  scroll-margin-top: 5rem;
+}
+
+.personal-feishu-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  background: var(--bg-main);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  padding: 1rem;
+  font-size: .9rem;
+  overflow-wrap: anywhere;
+}
+
+.personal-feishu-row code {
+  display: inline-block;
+  margin-left: .65rem;
+  color: var(--text-secondary);
+}
+
+.personal-feishu-row small {
+  display: block;
+  margin-top: .4rem;
+  color: var(--text-muted);
+  line-height: 1.6;
+}
+
+.personal-feishu-row > div:last-child {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .5rem;
+}

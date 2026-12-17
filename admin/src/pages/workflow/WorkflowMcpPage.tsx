@@ -100,9 +100,6 @@ export function WorkflowMcpPage() {
   const [q, setQ] = useState('')
   const [err, setErr] = useState('')
   const [ok, setOk] = useState('')
-  const [workflows, setWorkflows] = useState<Workflow[]>([])
-  const [skills, setSkills] = useState<SkillPackage[]>([])
-  const [docs, setDocs] = useState<KnowledgeDoc[]>([])
   const [allWorkflows, setAllWorkflows] = useState<Workflow[]>([])
   const [allSkills, setAllSkills] = useState<SkillPackage[]>([])
   const [allDocs, setAllDocs] = useState<KnowledgeDoc[]>([])
@@ -121,60 +118,48 @@ export function WorkflowMcpPage() {
   const [docContent, setDocContent] = useState('')
   const [docPath, setDocPath] = useState('')
   const [nsFilter, setNsFilter] = useState('')
+  const [docFilter, setDocFilter] = useState('')
   const [importing, setImporting] = useState(false)
   const importInputRef = useRef<HTMLInputElement>(null)
 
-  const applyLists = useCallback((w: Workflow[], s: SkillPackage[], k: KnowledgeDoc[]) => {
-    setAllWorkflows(w)
-    setAllSkills(s)
-    setAllDocs(k)
-    setWorkflows(w)
-    setSkills(s)
-    setDocs(k)
-  }, [])
-
   const load = useCallback(async () => {
     setErr('')
+    setSearchSnap(null)
     try {
       const [w, s, k] = await Promise.all([
         listWorkflows(),
         listSkills(),
-        listKnowledge(nsFilter),
+        listKnowledge(),
       ])
-      const wi = w.items || []
-      const si = s.items || []
-      const ki = k.items || []
-      applyLists(wi, si, ki)
-      setSearchSnap(null)
+      setAllWorkflows(w.items || [])
+      setAllSkills(s.items || [])
+      setAllDocs(k.items || [])
+      setNsFilter(ns => k.items?.some(d => d.namespace === ns) ? ns : '')
     } catch (e) {
       setErr(e instanceof Error ? e.message : String(e))
     }
-  }, [nsFilter, applyLists])
+  }, [])
 
   useEffect(() => {
     void load()
   }, [load])
 
-  function showSearchOnTab(next: Tab, snap: SearchSnapshot) {
+  function showTab(next: Tab, snap = searchSnap) {
     if (!allowSkillLeave()) return
+    setSearchSnap(snap)
     setTab(next)
     setSelectedWf(null)
     setSelectedSkill(null)
     setSelectedDoc(null)
-    setWorkflows(snap.workflows)
-    setSkills(snap.skills)
-    setDocs(snap.docs)
     setOk('')
   }
 
   async function onSearch(e: FormEvent) {
     e.preventDefault()
     const query = q.trim()
+    setErr('')
     if (!query) {
       setSearchSnap(null)
-      setWorkflows(allWorkflows)
-      setSkills(allSkills)
-      setDocs(allDocs)
       setOk('')
       return
     }
@@ -186,21 +171,20 @@ export function WorkflowMcpPage() {
         skills: ((res.skills || []) as SearchHit[]).map(hitToSkill),
         docs: ((res.knowledge || []) as SearchHit[]).map(hitToDoc),
       }
-      setSearchSnap(snap)
-      // 默认切到第一个有结果的页签并展示对应列表
-      const preferred: Tab =
-        snap.workflows.length > 0 ? 'workflows' : snap.skills.length > 0 ? 'skills' : 'knowledge'
-      showSearchOnTab(preferred, snap)
+      const currentHits = tab === 'knowledge' ? snap.docs : snap[tab]
+      const preferred = currentHits.length ? tab
+        : snap.workflows.length ? 'workflows' : snap.skills.length ? 'skills' : snap.docs.length ? 'knowledge' : tab
+      showTab(preferred, snap)
     } catch (ex) {
       setErr(ex instanceof Error ? ex.message : String(ex))
     }
   }
 
-  async function clearSearch() {
+  function clearSearch() {
     setQ('')
     setSearchSnap(null)
     setOk('')
-    await load()
+    setErr('')
   }
 
   async function openWorkflow(id: string) {
@@ -280,6 +264,15 @@ export function WorkflowMcpPage() {
   }
 
   const searchActive = searchSnap !== null
+  const workflows = searchSnap?.workflows ?? allWorkflows
+  const skills = searchSnap?.skills ?? allSkills
+  const namespaces = [...new Set(allDocs.map(d => d.namespace).filter(Boolean))].sort()
+  const keyword = docFilter.trim().toLowerCase()
+  const filteringDocs = !searchActive && !!(nsFilter || keyword)
+  const docs = searchSnap?.docs ?? (filteringDocs ? allDocs.filter(d =>
+    (!nsFilter || d.namespace === nsFilter) &&
+    (!keyword || [d.title, d.path, d.id].some(value => value.toLowerCase().includes(keyword)))
+  ) : allDocs)
   const isEditing =
     (tab === 'workflows' && selectedWf !== null) ||
     (tab === 'skills' && selectedSkill !== null) ||
@@ -341,10 +334,11 @@ export function WorkflowMcpPage() {
         />
         <button type="submit">搜索</button>
         {searchActive && (
-          <button type="button" className="btn-ghost" onClick={() => void clearSearch()}>
+          <button type="button" className="btn-ghost" onClick={clearSearch}>
             清除筛选
           </button>
         )}
+        {catalogWrite && <>
         <input
           ref={importInputRef}
           type="file"
@@ -372,8 +366,10 @@ export function WorkflowMcpPage() {
         >
           重建知识索引
         </button>
+        </>}
       </form>
 
+      {!catalogWrite && <p className="muted">这里是全局共享目录。新建、导入和修改需要 workflow.write 的全部资源权限。</p>}
       {searchActive && searchSnap && (
         <div className="wf-search-summary">
           <span className="muted">
@@ -390,7 +386,7 @@ export function WorkflowMcpPage() {
               key={key}
               type="button"
               className={tab === key ? 'wf-search-chip is-active' : 'wf-search-chip'}
-              onClick={() => showSearchOnTab(key, searchSnap)}
+              onClick={() => showTab(key)}
             >
               {TAB_LABEL[key]} {count}
             </button>
@@ -403,67 +399,34 @@ export function WorkflowMcpPage() {
         <button
           type="button"
           className={`tab-btn ${tab === 'workflows' ? 'active' : ''}`}
-          onClick={() => {
-            if (!allowSkillLeave()) return
-            setTab('workflows')
-            setSelectedWf(null)
-            setSelectedSkill(null)
-            setSelectedDoc(null)
-            if (searchSnap) {
-              setWorkflows(searchSnap.workflows)
-              setSkills(searchSnap.skills)
-              setDocs(searchSnap.docs)
-            }
-          }}
+          onClick={() => showTab('workflows')}
         >
           <IconZap size={16} />
           <span>工作流</span>
           <span className="tab-count">
-            {searchActive && searchSnap ? searchSnap.workflows.length : allWorkflows.length}
+            {workflows.length}
           </span>
         </button>
         <button
           type="button"
           className={`tab-btn ${tab === 'skills' ? 'active' : ''}`}
-          onClick={() => {
-            if (!allowSkillLeave()) return
-            setTab('skills')
-            setSelectedWf(null)
-            setSelectedSkill(null)
-            setSelectedDoc(null)
-            if (searchSnap) {
-              setWorkflows(searchSnap.workflows)
-              setSkills(searchSnap.skills)
-              setDocs(searchSnap.docs)
-            }
-          }}
+          onClick={() => showTab('skills')}
         >
           <IconPackage size={16} />
           <span>技能包</span>
           <span className="tab-count">
-            {searchActive && searchSnap ? searchSnap.skills.length : allSkills.length}
+            {skills.length}
           </span>
         </button>
         <button
           type="button"
           className={`tab-btn ${tab === 'knowledge' ? 'active' : ''}`}
-          onClick={() => {
-            if (!allowSkillLeave()) return
-            setTab('knowledge')
-            setSelectedWf(null)
-            setSelectedSkill(null)
-            setSelectedDoc(null)
-            if (searchSnap) {
-              setWorkflows(searchSnap.workflows)
-              setSkills(searchSnap.skills)
-              setDocs(searchSnap.docs)
-            }
-          }}
+          onClick={() => showTab('knowledge')}
         >
           <IconBook size={16} />
           <span>知识库</span>
           <span className="tab-count">
-            {searchActive && searchSnap ? searchSnap.docs.length : allDocs.length}
+            {docs.length}
           </span>
         </button>
       </div>
@@ -476,29 +439,31 @@ export function WorkflowMcpPage() {
               <h3>
                 {TAB_LABEL[tab]}列表
                 <span className="muted" style={{ fontWeight: 400, marginLeft: 8, fontSize: 13 }}>
-                  {searchActive ? `筛选 ${rowCount} 条` : `共 ${rowCount} 条`}
+                  {searchActive || (tab === 'knowledge' && filteringDocs) ? `筛选 ${rowCount} 条` : `共 ${rowCount} 条`}
                 </span>
               </h3>
               <div className="wf-panel-toolbar-actions">
-                {/* 固定占位，避免仅知识库页签出现过滤框时工具栏宽度变化 */}
-                <input
-                  className="wf-ns-filter"
-                  placeholder="namespace 过滤（如 cases）"
-                  value={nsFilter}
-                  onChange={(e) => setNsFilter(e.target.value)}
-                  disabled={tab !== 'knowledge' || searchActive}
-                  style={{ visibility: tab === 'knowledge' ? 'visible' : 'hidden' }}
-                  title={
-                    tab !== 'knowledge'
-                      ? undefined
-                      : searchActive
-                        ? '搜索筛选中时禁用 namespace 过滤'
-                        : undefined
-                  }
-                  tabIndex={tab === 'knowledge' ? 0 : -1}
-                  aria-hidden={tab !== 'knowledge'}
-                />
-                {tab === 'workflows' && (
+                {tab === 'knowledge' && !searchActive && (
+                  <>
+                    <select
+                      className="wf-ns-filter"
+                      aria-label="知识库命名空间"
+                      value={nsFilter}
+                      onChange={e => setNsFilter(e.target.value)}
+                    >
+                      <option value="">全部命名空间</option>
+                      {namespaces.map(ns => <option key={ns} value={ns}>{ns}</option>)}
+                    </select>
+                    <input
+                      type="search"
+                      aria-label="筛选知识文档"
+                      placeholder="筛选标题、路径或 ID"
+                      value={docFilter}
+                      onChange={e => setDocFilter(e.target.value)}
+                    />
+                  </>
+                )}
+                {catalogWrite && tab === 'workflows' && (
                   <button
                     type="button"
                     className="btn-sm"
@@ -512,7 +477,7 @@ export function WorkflowMcpPage() {
                     新建
                   </button>
                 )}
-                {tab === 'skills' && (
+                {catalogWrite && tab === 'skills' && (
                   <button
                     type="button"
                     className="btn-sm"
@@ -526,7 +491,7 @@ export function WorkflowMcpPage() {
                     新建
                   </button>
                 )}
-                {tab === 'knowledge' && (
+                {catalogWrite && tab === 'knowledge' && (
                   <button
                     type="button"
                     className="btn-sm"
@@ -645,7 +610,8 @@ export function WorkflowMcpPage() {
                   {rowCount === 0 && (
                     <tr>
                       <td colSpan={4} className="muted" style={{ textAlign: 'center', padding: '1.5rem' }}>
-                        {searchActive ? '当前页签无匹配结果，可点击上方计数切换到其他页签' : '暂无数据'}
+                        {searchActive ? '当前页签无匹配结果，可点击上方计数切换到其他页签'
+                          : tab === 'knowledge' && filteringDocs ? '没有匹配的文档，请调整关键词或命名空间' : '暂无数据'}
                       </td>
                     </tr>
                   )}
@@ -658,6 +624,7 @@ export function WorkflowMcpPage() {
         ) : (
           <form
             onSubmit={(e) => {
+              if (!catalogWrite) { e.preventDefault(); return }
               if (tab === 'workflows') void saveWorkflow(e)
               else if (tab === 'skills') void saveSkill(e)
               else if (tab === 'knowledge') void saveDoc(e)
@@ -713,7 +680,7 @@ export function WorkflowMcpPage() {
                   文档相对路径:
                 </label>
                 <input
-                  value={docPath}
+                  readOnly={!catalogWrite} value={docPath}
                   onChange={(e) => setDocPath(e.target.value)}
                   placeholder="例如 notes/cases.md 或 guide.md"
                   style={{ flex: 1, height: 36 }}

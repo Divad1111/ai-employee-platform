@@ -60,7 +60,35 @@ func TestCollectorSelfServiceIsolationAndServiceAudience(t *testing.T) {
 	if strings.Contains(string(b), "synthetic-alice-secret") || strings.Contains(string(b), "secret_ref") {
 		t.Fatal("profile leaked secret")
 	}
-	target := expect("POST", "/api/collector/targets", alice.Token, map[string]any{"name": "Private Jira", "source": "jira", "config": map[string]string{"jql": "assignee = currentUser()"}}, 200)
+	expect("POST", "/api/collector/targets", alice.Token, map[string]any{"name": "Jira", "source": "jira"}, 400)
+	expect("PUT", "/api/collector/jira-route", alice.Token, map[string]string{"site": "https://tracker.example", "account": "alice"}, 403)
+	expect("PUT", "/api/collector/jira-route?owner_id=alice", admin, map[string]string{"site": "https://tracker.example", "account": "alice"}, 403)
+	const integrations = "/api/collector/webhooks"
+	const jira = integrations + "/jira"
+	const credential = "synthetic-collector-token-0123456789"
+	input := map[string]any{"enabled": true, "mode": "bearer", "token": credential, "version": 0}
+	if expect("GET", integrations, alice.Token, nil, 200)["can_write"] != false {
+		t.Fatal("read-only user appeared writable")
+	}
+	expect("PUT", jira, admin, input, 403)
+	expect("PUT", "/api/users/bob/mcp-policy", admin, map[string]any{"service": mcpauth.Workflow, "can_write": true}, 200)
+	expect("PUT", jira, bob.Token, input, 403)
+	expect("GET", jira+"/bindings", bob.Token, nil, 403)
+	expect("PUT", "/api/users/bob/mcp-policy", admin, map[string]any{"service": mcpauth.Workflow, "can_write": false}, 200)
+	service.JiraWebhookSecret = "test-only"
+	for _, tc := range []struct {
+		auth string
+		code int
+	}{{"bad", 401}, {"test-only", 200}} {
+		req := httptest.NewRequest("POST", "/api/collector/webhooks/jira", strings.NewReader(`{"site":"https://tracker.example","message":"synthetic payload","assignees":["alice"]}`))
+		req.Header.Set("Authorization", "Bearer "+tc.auth)
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != tc.code || strings.Contains(rec.Body.String(), "synthetic payload") {
+			t.Fatalf("unexpected Jira response %d", rec.Code)
+		}
+	}
+	target := expect("POST", "/api/collector/targets", alice.Token, map[string]any{"name": "Private wiki", "source": "wiki", "url": "https://feishu.cn/docx/item"}, 200)
 	id := target["id"].(string)
 	expect("GET", "/api/collector/records/target?owner_id=alice", bob.Token, nil, 403)
 	expect("DELETE", "/api/collector/records/target/"+id, bob.Token, nil, 204)
@@ -73,6 +101,27 @@ func TestCollectorSelfServiceIsolationAndServiceAudience(t *testing.T) {
 	if policy["can_write"] != false || policy["collector_can_write"] != true {
 		t.Fatal("service policies coupled")
 	}
+	if expect("GET", integrations, alice.Token, nil, 200)["can_write"] != true {
+		t.Fatal("missing collector write permission")
+	}
+	expect("PUT", "/api/collector/jira-route?username=bob", alice.Token, map[string]string{"site": "https://tracker.example", "account": "bob"}, 200)
+	if len(expect("GET", jira+"/bindings", alice.Token, nil, 200)["items"].([]any)) != 1 {
+		t.Fatal("missing binding")
+	}
+	expect("PUT", integrations+"/missing", alice.Token, input, 404)
+	expect("PUT", jira, alice.Token, map[string]any{"mode": "hmac", "token": "weak"}, 400)
+	view := expect("PUT", jira, alice.Token, input, 200)
+	if view["token_source"] != "vault" {
+		t.Fatal("expected encrypted token")
+	}
+	expect("PUT", jira, alice.Token, input, 409)
+	for _, out := range []any{view, expect("GET", integrations, alice.Token, nil, 200)} {
+		encoded, _ := json.Marshal(out)
+		if strings.Contains(string(encoded), credential) || strings.Contains(string(encoded), "enc:v1:") {
+			t.Fatal("secret in response")
+		}
+	}
+	expect("GET", "/api/collector/records/webhook_config", alice.Token, nil, 400)
 	result := expect("POST", "/api/me/mcp-tokens", alice.Token, map[string]any{"services": []any{
 		map[string]string{"service": mcpauth.Workflow, "scope": "READ"},
 		map[string]string{"service": mcpauth.Collector, "scope": "WRITE"},
@@ -116,6 +165,9 @@ func TestCollectorSelfServiceIsolationAndServiceAudience(t *testing.T) {
 		t.Fatal("explicit write grant did not allow preview")
 	}
 	expect("PUT", "/api/users/alice/mcp-policy", admin, map[string]any{"service": mcpauth.Collector, "can_write": false}, 200)
+	expect("PUT", jira, alice.Token, input, 403)
+	expect("PUT", "/api/collector/jira-route", alice.Token, map[string]string{}, 403)
+	expect("GET", jira+"/bindings", alice.Token, nil, 403)
 	if _, e := call(collectorHandler, collectorSecret, "send_feishu_message", writeArgs); !e {
 		t.Fatal("write revocation not effective")
 	}

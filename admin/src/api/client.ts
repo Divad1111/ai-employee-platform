@@ -3,14 +3,10 @@
  * 所有数据访问必须经 REST，禁止前端直连数据库。
  */
 
-const SESSION_KEY = 'aie_browser_session'
+import { expireSession } from '../stores/session'
+
 // 清除旧版本保存的 Bearer Token，升级后重新登录。
 localStorage.removeItem('aie_admin_token')
-export function hasSession(): boolean { return localStorage.getItem(SESSION_KEY) === '1' }
-export function setSessionPresent(present: boolean): void {
-  if (present) localStorage.setItem(SESSION_KEY, '1')
-  else localStorage.removeItem(SESSION_KEY)
-}
 export function browserHeaders(): Record<string, string> { return { 'X-AIE-Browser': '1' } }
 
 /** 发起 JSON 请求 */
@@ -39,7 +35,7 @@ export async function apiRequest<T>(
     // 二次认证密码错误不能清掉当前登录会话。
     const wrongPassword = msg.includes('密码错误')
     if (res.status === 401 && !wrongPassword) {
-      setSessionPresent(false)
+      expireSession()
     }
     throw new Error(msg)
   }

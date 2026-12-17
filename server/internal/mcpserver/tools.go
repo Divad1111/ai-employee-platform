@@ -10,6 +10,22 @@ import (
 	"github.com/ai-employee-platform/server/internal/workflowmcp"
 )
 
+func notificationTool() map[string]any {
+	return map[string]any{
+		"name":        NotifyTool,
+		"description": "仅在当前任务明确要求时，由平台飞书机器人立即私聊平台登录用户名。SVN 提交人使用 svn log 的 author。无需个人登录，不接受群聊或 OpenID。",
+		"annotations": map[string]any{"readOnlyHint": false, "idempotentHint": true},
+		"inputSchema": map[string]any{
+			"type": "object", "additionalProperties": false, "required": []string{"username", "text"},
+			"properties": map[string]any{
+				"username": map[string]any{"type": "string", "description": "平台登录用户名，精确匹配"},
+				"text":     map[string]any{"type": "string", "maxLength": 2000, "description": "纯文本，合并同一次提交的所有问题"},
+				"revision": map[string]any{"type": "string", "description": "通知 SVN 提交人时必填，单个版本号，例如 r229457"},
+			},
+		},
+	}
+}
+
 func toolDefs() []map[string]any {
 	str := map[string]any{"type": "string"}
 	num := map[string]any{"type": "number"}

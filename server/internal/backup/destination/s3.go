@@ -136,6 +136,14 @@ func (s *S3Destination) TestConnection(ctx context.Context) error {
 
 func (s *S3Destination) Put(ctx context.Context, backupID string, reader io.Reader, size int64) (string, error) {
 	key := s.objectKey(backupID)
+	// Single CopyObject cannot promote objects above 5 GiB. Multipart
+	// PutObject publishes the unique backup key only after completion.
+	if size > 5<<30 {
+		if _, err := s.client.PutObject(ctx, s.bucket, key, reader, size, minio.PutObjectOptions{ContentType: "application/octet-stream", NumThreads: 1}); err != nil {
+			return "", fmt.Errorf("上传备份到 S3 失败: %w", err)
+		}
+		return fmt.Sprintf("s3://%s/%s", s.bucket, key), nil
+	}
 	// 上传临时对象
 	tmpKey := key + ".uploading"
 

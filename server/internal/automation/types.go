@@ -11,6 +11,7 @@ const (
 	TriggerCron     = "cron"
 	TriggerCalendar = "calendar"
 	TriggerWebhook  = "webhook"
+	SourceManual    = "manual" // 手动执行定时任务
 )
 
 // Run 状态。

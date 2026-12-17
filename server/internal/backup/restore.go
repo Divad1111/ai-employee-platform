@@ -13,6 +13,7 @@ import (
 
 	"github.com/ai-employee-platform/server/internal/backup/database"
 	"github.com/ai-employee-platform/server/internal/backup/destination"
+	"github.com/ai-employee-platform/server/internal/backup/internal/disk"
 )
 
 // RestoreOptions 恢复参数
@@ -208,15 +209,11 @@ func (m *RestoreManager) ExecuteRestore(ctx context.Context, jobID, backupRunID,
 	}
 	defer os.RemoveAll(stageDir)
 	fail := func(err error) error { m.failJob(ctx, job, "ERR_VERIFY_RESTORE", err.Error()); return err }
-	raw, err := readBounded(reader, MaxArtifactBytes)
-	if err != nil {
-		return fail(err)
-	}
 	var expected Manifest
 	if err = json.Unmarshal(run.ManifestJSON, &expected); err != nil || expected.Encryption.Algorithm == "" {
 		return fail(fmt.Errorf("缺少可信备份清单记录，禁止猜测加密状态"))
 	}
-	manifest, err := unpackVerified(ctx, raw, run.Checksum, expected.Encryption.Algorithm, run.BackupID, stageDir, m.crypto)
+	manifest, err := unpackVerified(ctx, reader, run.Checksum, expected.Encryption.Algorithm, run.BackupID, stageDir, m.crypto)
 	if err != nil {
 		return fail(err)
 	}
@@ -284,7 +281,7 @@ func copyFile(src, dst string) error {
 	}
 	defer out.Close()
 
-	if _, err = io.Copy(out, in); err != nil {
+	if _, err = io.Copy(disk.NewWriter(out), in); err != nil {
 		return err
 	}
 	return out.Sync()

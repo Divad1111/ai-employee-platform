@@ -1,0 +1,117 @@
+const { chromium } = require(process.env.PLAYWRIGHT_MODULE_PATH || 'playwright')
+const assert = require('node:assert/strict')
+const path = require('node:path')
+const { csp } = require('./browserSecurity.cjs')
+
+;(async () => {
+  const origin = 'http://127.0.0.1:5173'
+  const employee = { id: 'emp1', owner_user_id: 'alice', name: '研发助手', status: 'ACTIVE' }
+  const user = { id: 'alice', username: 'alice', roles: ['USER'], permissions: [
+    { name: 'automation.read', scope: 'ALL' }, { name: 'automation.write', scope: 'OWN' },
+  ] }
+  const cron = {
+    id: 'a1', name: '研发周报', prompt: '整理上周的研发进展和待解决问题。', employee_id: employee.id,
+    created_by: user.id, enabled: false, timezone: 'UTC', notify_chat_id: 'oc_team', trigger_type: 'cron',
+    trigger_config: { preset: 'weekly', expr: '0 0 * * 0', hour: 0, minute: 0, weekday: 0 },
+  }
+  const runs = []
+  let binding = null
+  const browser = await chromium.launch({ channel: process.env.PLAYWRIGHT_CHANNEL || 'chrome', headless: true })
+  try {
+    const page = await browser.newPage({ viewport: { width: 1366, height: 960 } })
+    page.setDefaultTimeout(6000)
+    const errors = []
+    page.on('pageerror', err => errors.push(err.message))
+    await page.addInitScript(() => localStorage.setItem('aie_browser_session', '1'))
+    await page.route('**/*', async route => {
+      const req = route.request()
+      const url = new URL(req.url())
+      if (url.origin !== origin) return route.abort()
+      const p = url.pathname
+      if (!p.startsWith('/api/')) {
+        const file = /^\/assets\/[\w.-]+$/.test(p) ? p : '/index.html'
+        return route.fulfill({ path: path.join(__dirname, '../dist', file), headers: { 'content-security-policy': csp } })
+      }
+      const json = (body, status = 200) => route.fulfill({ json: body, status })
+      if (p === '/api/auth/me') return json(user)
+      if (p === '/api/employees') return json({ items: [employee] })
+      if (p === '/api/employees/emp1/overview') return json({ employee, feishu: binding, sessions: [], jobs: [] })
+      if (p === '/api/automations') {
+        const type = url.searchParams.get('type')
+        if (type === 'cron') return json({ items: [cron, { ...cron, id: 'a2', created_by: 'bob', name: '月度汇总', enabled: true }] })
+        if (type === 'calendar') return json({ items: [{ ...cron, trigger_type: type, name: '团队日历' }] })
+        return json({ items: [{ ...cron, trigger_type: type, enabled: true, name: '代码合并通知',
+          trigger_config: { path_token: 'demo', auth_modes: ['hmac', 'bearer'] } }] })
+      }
+      if (p === '/api/automations/a1' && req.method() === 'PATCH') return json(Object.assign(cron, req.postDataJSON()))
+      if (p === '/api/automations/a1/run' && req.method() === 'POST') {
+        runs.push({ id: 'r1', job_id: 'j1', trigger_source: 'manual', status: 'job_created', created_at: new Date().toISOString() })
+        return json(runs[0], 202)
+      }
+      if (p === '/api/automations/a1/runs') return json({ items: runs })
+      if (p === '/api/integrations/feishu/bindings') {
+        if (req.method() === 'DELETE') binding = null
+        else binding = { ...req.postDataJSON(), verified: true, owner_user_id: user.id }
+        return json(binding || { status: 'deleted' })
+      }
+      return json({ items: [] })
+    })
+
+    const click = name => page.getByRole('button', { name, exact: true }).click()
+    const tab = name => page.getByRole('tab', { name }).click()
+    const snapshot = async name => {
+      const panel = page.locator('.auto-page')
+      assert.ok(await panel.evaluate(el => el.scrollWidth <= el.clientWidth + 1), name + ' overflows')
+      if (process.env.AUTO_SHOTS) await panel.screenshot({ path: path.join(process.env.AUTO_SHOTS, name + '.png') })
+    }
+
+    await page.goto(origin + '/automations')
+    await click('编辑')
+    assert.equal(await page.getByLabel('星期').inputValue(), '0')
+    assert.equal(await page.getByLabel('飞书通知 Chat ID').inputValue(), 'oc_team')
+    await page.getByLabel('Prompt').fill('整理项目周报')
+    await click('保存修改')
+    await page.getByText('整理项目周报', { exact: true }).waitFor()
+    assert.equal(cron.trigger_config.expr, '0 0 * * 0')
+    assert.equal(cron.timezone, 'UTC')
+    assert.equal(cron.enabled, false)
+    await click('立即执行')
+    await page.getByText('手动执行', { exact: true }).waitFor()
+    assert.equal(runs.length, 1)
+    await snapshot('cron')
+    await tab('日历任务')
+    await click('添加一步')
+    await page.getByText('第 2 步').waitFor()
+    await snapshot('calendar')
+    await tab('Webhook')
+    await click('详情')
+    await page.getByText('调用示例').waitFor()
+    await snapshot('webhook')
+    await page.setViewportSize({ width: 760, height: 900 })
+    await snapshot('narrow')
+    await page.setViewportSize({ width: 1366, height: 960 })
+    await page.goto(origin + '/employees')
+    await page.getByRole('link', { name: '飞书绑定', exact: true }).click()
+    await page.locator('#feishu-bindings').waitFor()
+    assert.ok(page.url().endsWith('/employees/emp1#feishu-bindings'))
+    await click('绑定飞书')
+    await page.getByLabel('机器人别名').fill('@小智')
+    await page.getByLabel('飞书用户 OpenID').fill('ou_alice')
+    if (process.env.AUTO_SHOTS) await page.locator('#feishu-bindings').screenshot({ path: path.join(process.env.AUTO_SHOTS, 'binding.png') })
+    await click('保存绑定')
+    await page.getByText('@小智', { exact: true }).waitFor()
+    assert.equal(binding.employee_id, employee.id)
+    await click('编辑绑定')
+    await page.getByLabel('允许的群聊').fill('oc_team')
+    await click('保存绑定')
+    await page.getByText('oc_team', { exact: true }).waitFor()
+    await click('解除绑定')
+    await click('确认解除')
+    await page.getByText('已解除飞书绑定').waitFor()
+    assert.equal(binding, null)
+    assert.deepEqual(errors, [])
+    console.log('Automation tabs, run history, scoped controls and employee Feishu binding passed.')
+  } finally {
+    await browser.close()
+  }
+})().catch(err => { console.error(err); process.exitCode = 1 })

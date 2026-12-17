@@ -315,6 +315,28 @@ OOM crash caused by memory leak in buffer pool.
 	}
 }
 
+func TestKnowledgeSearchRanksDocuments(t *testing.T) {
+	ctx := context.Background()
+	svc := workflowmcp.NewService(workflowmcp.NewMemoryStore())
+	for path, md := range map[string]string{
+		"project/guide.md": "---\ntitle: 客户端 Bug 范式库\n---\n异常处理",
+		"project/a.md":     "## Details\nBug\n## More\nBug",
+		"cases/bug.md":     "故障复盘",
+	} {
+		if _, _, err := svc.UpsertKnowledgeMD(ctx, path, md, "patch"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	hits, err := svc.SearchKnowledge(ctx, " BUG ", "project", 1)
+	if err != nil || len(hits) != 1 || hits[0].Path != "project/guide.md" || hits[0].Content != "异常处理" {
+		t.Fatalf("title match should come first: %v %+v", err, hits)
+	}
+	hits, err = svc.SearchKnowledge(ctx, "bug", "", 3)
+	if err != nil || len(hits) != 3 || hits[2].Path != "project/a.md" {
+		t.Fatalf("expected two direct matches and one body match: %v %+v", err, hits)
+	}
+}
+
 func TestSkillVersionCheck(t *testing.T) {
 	ctx := context.Background()
 	svc := workflowmcp.NewService(workflowmcp.NewMemoryStore())

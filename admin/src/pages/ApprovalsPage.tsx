@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { usePerm } from '../stores/permissions'
 import QRCode from 'qrcode'
 import { apiGet, apiPost } from '../api/client'
 import { StatusBadge } from '../components/StatusBadge'
@@ -9,6 +10,7 @@ import { formatDateTime } from '../lib/time'
 import { copyToClipboard } from '../lib/clipboard'
 
 type Approval = {
+  can_approve?: boolean
   id: string
   job_id: string
   action: string
@@ -24,6 +26,7 @@ type JobItem = {
 }
 
 export function ApprovalsPage() {
+  const { can } = usePerm()
   const [items, setItems] = useState<Approval[]>([])
   const [jobMap, setJobMap] = useState<Record<string, string>>({})
   const [totp, setTotp] = useState('')
@@ -866,7 +869,7 @@ export function ApprovalsPage() {
                     {formatDateTime(a.created_at)}
                   </td>
                   <td>
-                    {a.status === 'PENDING' ? (
+                    {a.status === 'PENDING' && can('approval.approve') && a.can_approve === true ? (
                       <div style={{ display: 'flex', gap: '0.4rem' }}>
                         <button type="button" className="btn-sm" onClick={() => void act(a.id, 'approve')}>
                           <IconCheckCircle size={14} />

@@ -56,7 +56,7 @@ const navSections: NavSection[] = [
   {
     title: '员工与计算算力',
     items: [
-      { to: '/employees', label: '数字员工', icon: IconUsers, perm: 'employee.read' },
+      { to: '/employees', label: '数字员工', icon: IconUsers },
       { to: '/workstations', label: '工作站节点', icon: IconServer, perm: 'workstation.read' },
       { to: '/pve', label: 'PVE 管理', icon: IconServer, perm: 'infra.read', allScope: true },
       { to: '/workspaces', label: '项目工作区', icon: IconFolder, perm: 'workspace.read' },
@@ -74,12 +74,12 @@ const navSections: NavSection[] = [
   {
     title: '能力与协同扩展',
     items: [
-      { to: '/mcp-servers', label: 'MCP 服务管理', icon: IconPlug, perm: 'workflow.read', end: true },
+      { to: '/mcp-servers', label: 'MCP 服务', icon: IconPlug, end: true },
       { to: '/mcp-servers/personal-work-collector', label: '工作采集中心', icon: IconFileText },
       { to: '/software', label: '软件管理', icon: IconPackage, perm: 'infra.read', allScope: true },
       { to: '/infrastructure/deployments', label: '部署任务', icon: IconClock, perm: 'infra.read', allScope: true },
       // 飞书应用配置属系统集成，需 system.write
-      { to: '/feishu', label: '飞书应用协同', icon: IconMessage, perm: 'system.write' },
+      { to: '/feishu', label: '飞书应用协同', icon: IconMessage, perm: 'system.write', allScope: true },
     ],
   },
   {
@@ -125,7 +125,7 @@ export function AppShell() {
   const { user, ready, can: canPerm, canAll } = usePerm()
   const [feishuStatus, setFeishuStatus] = useState<FeishuStatus | null>(null)
   /** 飞书配置页需 system.write；VIEWER 仅可看状态不可跳转 */
-  const canFeishuConfig = ready && canPerm('system.write')
+  const canFeishuConfig = ready && canAll('system.write')
 
   const can = (perm?: string, allScope?: boolean) => {
     if (!perm) return true
@@ -294,13 +294,13 @@ function FeishuStatusPill({
       label = '飞书未配置'
       title = canConfig
         ? '未配置 App ID / Secret，点击前往配置'
-        : '飞书未配置（需管理员权限才能进入配置页）'
+        : '飞书未配置（需 system.write 全部资源权限）'
     } else if (!status.enabled) {
       className = 'status-pill status-muted'
       label = '飞书未启用'
       title = canConfig
         ? '已配置凭据但未勾选启用协同，点击开启'
-        : '飞书未启用（需管理员权限才能进入配置页）'
+        : '飞书未启用（需 system.write 全部资源权限）'
     } else if (status.connected) {
       className = 'status-pill status-success'
       label = `${status.ws_state === 'CONNECTED' ? '飞书长连接在线' : '飞书在线'}${
@@ -312,7 +312,7 @@ function FeishuStatusPill({
       label = '飞书连接异常'
       title = canConfig
         ? `飞书连接失败: ${status.error || '通信异常'}，点击排查`
-        : `飞书连接失败: ${status.error || '通信异常'}（需管理员权限才能进入配置页）`
+        : `飞书连接失败: ${status.error || '通信异常'}（需 system.write 全部资源权限）`
     }
   }
 

@@ -9,6 +9,16 @@ export const SCOPE_OPTIONS = [
   { value: 'NONE', label: '无权限 (NONE)' },
 ] as const
 
+const globalOnly = new Set(['user.grant', 'mcp.grant', 'collector.grant', 'collector.source.update', 'collector.source.delete', 'user.create', 'user.delete', 'user.disable', 'role.update', 'role.create', 'role.delete'])
+
+export function permissionScopes(code: string) {
+  return SCOPE_OPTIONS.filter(({ value }) => {
+    if (value === 'NONE' || value === 'ALL') return true
+    if (globalOnly.has(code) || code.startsWith('backup.') || code.startsWith('infra.')) return false
+    return code !== 'mcp.manage' || value === 'OWN'
+  })
+}
+
 export const SCOPE_LABEL: Record<string, string> = {
   ALL: '全部资源',
   OWN: '仅本人',
@@ -46,7 +56,20 @@ export function roleDisplayName(name: string, description?: string) {
 }
 
 const PERM_DESCRIPTIONS: Record<string, string> = {
+  'mcp.create': '新建 MCP 服务（默认仅本人；不自动授予其他服务访问或导出权）',
   'infra.read': '查看 PVE、软件和部署记录',
+  'user.grant': '调整其他用户角色（还需 user.update 全部资源）',
+  'mcp.manage': '管理 MCP 服务及访问、导出角色',
+  'mcp.grant': '管理外部 MCP 写入授权',
+  'collector.source.read': '查看公共采集源',
+  'collector.source.create': '登记新公共采集源',
+  'collector.source.update': '管理公共源周期与启停',
+  'collector.source.delete': '删除无订阅的公共源',
+  'collector.source.run': '触发采集',
+  'collector.subscription.manage': '管理采集订阅及工作事项',
+  'collector.rule.manage': '管理个人匹配规则',
+  'collector.history.read': '查看采集、匹配与投递历史',
+  'collector.grant': '管理采集目标的应用身份读取授权',
   'infra.manage': '管理 PVE、软件和更新策略',
   'infra.deploy': '创建虚拟机、部署与回滚软件',
   'infra.console': '登录主机 SSH 终端',

@@ -66,15 +66,15 @@ func (s *Service) GetDestination(destID string) (destination.BackupDestination, 
 	switch d.Type {
 	case DestTypeLocal:
 		var cfg LocalConfig
-		if rawConfigJSON != "" {
-			_ = json.Unmarshal([]byte(rawConfigJSON), &cfg)
+		if rawConfigJSON != "" && json.Unmarshal([]byte(rawConfigJSON), &cfg) != nil {
+			return nil, errors.New("存储目标配置格式错误，请检查后重新保存")
 		}
 		return destination.NewLocalDestination(cfg.Path), nil
 
 	case DestTypeS3:
 		var cfg S3Config
-		if rawConfigJSON != "" {
-			_ = json.Unmarshal([]byte(rawConfigJSON), &cfg)
+		if rawConfigJSON != "" && json.Unmarshal([]byte(rawConfigJSON), &cfg) != nil {
+			return nil, errors.New("存储目标配置格式错误，请检查后重新保存")
 		}
 		return destination.NewS3Destination(destination.S3Options{
 			Endpoint:  cfg.Endpoint,
@@ -89,8 +89,8 @@ func (s *Service) GetDestination(destID string) (destination.BackupDestination, 
 
 	case DestTypeSFTP:
 		var cfg SFTPConfig
-		if rawConfigJSON != "" {
-			_ = json.Unmarshal([]byte(rawConfigJSON), &cfg)
+		if rawConfigJSON != "" && json.Unmarshal([]byte(rawConfigJSON), &cfg) != nil {
+			return nil, errors.New("存储目标配置格式错误，请检查后重新保存")
 		}
 		return destination.NewSFTPDestination(destination.SFTPDestOptions{
 			Host:       cfg.Host,
@@ -104,8 +104,8 @@ func (s *Service) GetDestination(destID string) (destination.BackupDestination, 
 
 	case DestTypeSMB:
 		var cfg SMBConfig
-		if rawConfigJSON != "" {
-			_ = json.Unmarshal([]byte(rawConfigJSON), &cfg)
+		if rawConfigJSON != "" && json.Unmarshal([]byte(rawConfigJSON), &cfg) != nil {
+			return nil, errors.New("存储目标配置格式错误，请检查后重新保存")
 		}
 		return destination.NewSMBDestination(destination.SMBDestOptions{
 			Server:     cfg.Server,
@@ -139,7 +139,7 @@ func (s *Service) TestDestination(ctx context.Context, destID string) error {
 
 // RunPolicy 立即触发一次策略备份
 func (s *Service) RunPolicy(ctx context.Context, policyID, userID string) (*BackupRun, error) {
-	return s.Executor.Execute(ctx, RunOptions{
+	return s.Executor.Start(ctx, RunOptions{
 		PolicyID:    policyID,
 		TriggerType: "MANUAL",
 		CreatedBy:   userID,
@@ -148,7 +148,7 @@ func (s *Service) RunPolicy(ctx context.Context, policyID, userID string) (*Back
 
 // RunManualAdHoc 执行一次手动非策略绑定备份
 func (s *Service) RunManualAdHoc(ctx context.Context, destIDs []string, encEnabled bool, userID string) (*BackupRun, error) {
-	return s.Executor.Execute(ctx, RunOptions{
+	return s.Executor.Start(ctx, RunOptions{
 		TriggerType:       "MANUAL",
 		CreatedBy:         userID,
 		DestinationIDs:    destIDs,
@@ -186,6 +186,9 @@ func (s *Service) DeleteRun(ctx context.Context, runID string) error {
 		return err
 	}
 
+	if run.CompletedAt == nil {
+		return errors.New("备份执行中，无法删除")
+	}
 	for _, rd := range run.Destinations {
 		if d, err := s.GetDestination(rd.DestinationID); err == nil {
 			_ = d.Delete(ctx, run.BackupID)

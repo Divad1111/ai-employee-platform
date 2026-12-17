@@ -8,6 +8,7 @@ import { roleDisplayName } from '../lib/rbacLabels'
 import { usePerm } from '../stores/permissions'
 import { clearSession } from '../stores/session'
 import { McpUserAccess } from './mcp/McpUserAccess'
+import { PersonalFeishuAccount } from './PersonalFeishuAccount'
 import { CollectorIdentity } from './collector/CollectorIdentity'
 import './UserDetailPage.css'
 
@@ -36,7 +37,9 @@ export function UserDetailPage({ self = false }: { self?: boolean }) {
   const navigate = useNavigate()
   const { user, roles: myRoles, canAll } = usePerm()
   const id = self ? user?.id : routeId
+  const canAssign = canAll('user.grant') && canAll('user.update')
   const iAmSuper = myRoles.includes('SUPER_ADMIN')
+  const [accountRevision, setAccountRevision] = useState(0)
   const [d, setD] = useState<Detail | null>(null)
   const [err, setErr] = useState('')
   const [roles, setRoles] = useState<RoleItem[]>([])
@@ -69,25 +72,17 @@ export function UserDetailPage({ self = false }: { self?: boolean }) {
   }, [id])
 
   useEffect(() => {
-    if (!iAmSuper) return
-    apiGet<{ items: RoleItem[] }>('/roles')
+    if (!canAssign || id === user?.id) return
+    apiGet<{ items: RoleItem[] }>('/me/role-options?assignable=true')
       .then((res) => setRoles(res.items || []))
       .catch(() => setRoles([]))
-  }, [iAmSuper])
+  }, [canAssign, id, user?.id])
 
   const targetIsSuper = (d?.roles || []).includes('SUPER_ADMIN')
-  const canEditRole = iAmSuper && !!d && !targetIsSuper
+  const canEditRole = canAssign && d?.id === id && !!id && id !== user?.id && !targetIsSuper && (d?.roles || []).every(name => roles.some(r => r.name === name))
   const isSelf = !!id && user?.id === id
   const canResetPassword = d?.id === id && (isSelf || canAll('user.update')) && (!targetIsSuper || iAmSuper)
-  const roleOptions = useMemo(() => {
-    const src = roles.length > 0 ? roles : [
-      { name: 'ADMIN', description: '管理员' },
-      { name: 'OPERATOR', description: '操作员' },
-      { name: 'USER', description: '普通用户' },
-      { name: 'VIEWER', description: '只读' },
-    ]
-    return src.filter((r) => r.name !== 'SUPER_ADMIN')
-  }, [roles])
+  const roleOptions = useMemo(() => roles.filter(r => r.name !== 'SUPER_ADMIN'), [roles])
 
   const roleKey = (d?.roles || []).join(',')
   useEffect(() => {
@@ -164,7 +159,7 @@ export function UserDetailPage({ self = false }: { self?: boolean }) {
             {d.status === 'active' ? '启用' : d.status}
           </p>
         </div>
-        {canAll('user.disable') && (!targetIsSuper || iAmSuper) && <button
+        {!isSelf && canAll('user.disable') && (!targetIsSuper || iAmSuper) && <button
           type="button"
           className={d.status === 'disabled' ? 'btn-success btn-sm' : 'btn-warn btn-sm'}
           onClick={() => void toggle()}
@@ -212,11 +207,13 @@ export function UserDetailPage({ self = false }: { self?: boolean }) {
         </div>
       </div>
 
-      {(isSelf || ((iAmSuper || myRoles.includes('ADMIN')) && canAll('user.update'))) &&
-        <McpUserAccess key={d.id} userId={d.id} isSelf={isSelf}
-          canManage={(iAmSuper || myRoles.includes('ADMIN')) && canAll('user.update') && (!targetIsSuper || iAmSuper)} />}
+      {isSelf && d.id === id && <PersonalFeishuAccount key={id} username={d.username} revision={accountRevision} />}
 
-      {isSelf && <CollectorIdentity />}
+      {(isSelf || canAll('mcp.grant')) &&
+        <McpUserAccess key={d.id} userId={d.id} isSelf={isSelf}
+          canManage={canAll('mcp.grant') && (!targetIsSuper || iAmSuper)} />}
+
+      {isSelf && <CollectorIdentity onSaved={() => setAccountRevision(value => value + 1)} />}
       {canResetPassword && <section className="panel" aria-labelledby="reset-password-title">
         <div className="panel-header">
           <div>

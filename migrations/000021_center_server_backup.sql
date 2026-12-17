@@ -126,8 +126,8 @@ INSERT INTO permissions (id, code, description) VALUES
 ON CONFLICT (code) DO NOTHING;
 
 -- ADMIN 角色赋予全部备份管理特权
-INSERT INTO role_permissions (role_id, permission_id)
-SELECT r.id, p.id
+INSERT INTO role_permissions (role_id, permission_id, scope)
+SELECT r.id, p.id, 'ALL'
 FROM roles r
 CROSS JOIN permissions p
 WHERE r.name = 'ADMIN'
@@ -137,7 +137,7 @@ WHERE r.name = 'ADMIN'
   )
 ON CONFLICT DO NOTHING;
 
--- VIEWER 角色赋予查看权限
+-- VIEWER 默认不授予全局备份访问；可在权限矩阵中显式配置。
 INSERT INTO role_permissions (role_id, permission_id)
 SELECT r.id, p.id
 FROM roles r

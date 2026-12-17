@@ -28,6 +28,7 @@ type InquiryOption struct {
 // Inquiry 内存中的待办询问实例
 type Inquiry struct {
 	EmployeeName         string          `json:"employee_name,omitempty"`
+	CardSchema           string          `json:"card_schema,omitempty"`
 	CardMessageID        string          `json:"card_message_id,omitempty"`
 	SubmittedCardUpdated bool            `json:"submitted_card_updated,omitempty"`
 	AllowText            bool            `json:"allow_text,omitempty"`
@@ -187,6 +188,7 @@ func (s *Service) HandleInquiryEvent(ctx context.Context, wsID string, ev *aiev1
 		EmployeeName:   empName,
 		ID:             inquiryID,
 		AllowText:      payload.AllowText,
+		CardSchema:     "2.0",
 		ApproverOpenID: approver,
 		JobID:          jobID,
 		WorkstationID:  wsID,

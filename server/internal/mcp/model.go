@@ -29,16 +29,22 @@ const (
 
 // MCPServer 代表外部或内置的 MCP 能力提供方（规范 §5）。
 type MCPServer struct {
-	ID          string         `json:"id"`
-	Name        string         `json:"name"`
-	Description string         `json:"description"`
-	ServerType  string         `json:"server_type"` // builtin | custom
-	Transport   string         `json:"transport"`   // http | sse | stdio
-	Endpoint    string         `json:"endpoint"`    // url or command
-	Config      map[string]any `json:"config"`      // headers, env, args, etc.
-	Status      string         `json:"status"`      // active | disabled
-	CreatedAt   time.Time      `json:"created_at"`
-	UpdatedAt   time.Time      `json:"updated_at"`
+	CreatedBy     string         `json:"created_by"`
+	AccessRoles   []string       `json:"access_roles"`
+	ExportRoles   []string       `json:"export_roles"`
+	ManageAllowed bool           `json:"can_manage"`
+	CanUse        bool           `json:"can_access"`
+	CanDownload   bool           `json:"can_export"`
+	ID            string         `json:"id"`
+	Name          string         `json:"name"`
+	Description   string         `json:"description"`
+	ServerType    string         `json:"server_type"` // builtin | custom
+	Transport     string         `json:"transport"`   // http | sse | stdio
+	Endpoint      string         `json:"endpoint"`    // url or command
+	Config        map[string]any `json:"config"`      // headers, env, args, etc.
+	Status        string         `json:"status"`      // active | disabled
+	CreatedAt     time.Time      `json:"created_at"`
+	UpdatedAt     time.Time      `json:"updated_at"`
 
 	BoundEmployeeCount int `json:"bound_employee_count,omitempty"`
 }

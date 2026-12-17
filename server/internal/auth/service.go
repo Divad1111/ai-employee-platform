@@ -526,27 +526,30 @@ func defaultRoleGrants() map[string][]PermissionGrant {
 		"secret.read", "secret.write",
 		"system.read", "system.write",
 		"enrollment.write",
+		"mcp.create", "mcp.manage", "mcp.grant", "collector.grant", "collector.source.read", "collector.source.create", "collector.source.update", "collector.source.delete", "collector.source.run", "collector.subscription.manage", "collector.rule.manage", "collector.history.read",
+		"backup.view", "backup.create", "backup.manage", "backup.destination", "backup.verify", "backup.delete", "backup.restore",
 		"workflow.read", "workflow.write", "workflow.delete", "workflow.grant",
 		"automation.read", "automation.write",
 		"user.read", "user.create", "user.update", "user.disable", "user.delete",
 		"role.read", "role.create", "role.update", "role.delete",
 		"quota.read", "quota.update",
+		"infra.read", "infra.manage", "infra.deploy", "infra.console", "infra.credential",
 	}
 	return map[string][]PermissionGrant{
 		"SUPER_ADMIN": {{Code: "*", Scope: "ALL"}},
-		"ADMIN":       append(all(adminCodes...), all("infra.read", "infra.manage", "infra.deploy", "infra.console", "infra.credential")...),
-		"OPERATOR": append(own(
+		"ADMIN":       append(all(adminCodes...), PermissionGrant{Code: "user.grant", Scope: "NONE"}),
+		"OPERATOR": append(own("collector.source.read", "collector.source.create", "collector.source.run", "collector.subscription.manage", "collector.rule.manage", "collector.history.read",
 			"employee.read", "employee.write", "workstation.read", "workspace.read",
 			"session.read", "job.read", "job.write", "job.cancel",
 			"message.read", "message.write", "approval.read",
 			"workflow.read", "workflow.grant",
 			"automation.read", "quota.read",
 		)),
-		"USER": own("employee.read", "employee.write", "employee.delete", "workstation.read", "workstation.write",
+		"USER": own("collector.source.read", "collector.source.create", "collector.source.run", "collector.subscription.manage", "collector.rule.manage", "collector.history.read", "employee.read", "employee.write", "employee.delete", "workstation.read", "workstation.write",
 			"workspace.read", "workspace.write", "session.read", "session.write", "job.read", "job.write", "job.cancel",
 			"message.read", "message.write", "approval.read", "secret.read", "secret.write", "enrollment.write",
-			"workflow.read", "workflow.write", "workflow.delete", "workflow.grant", "automation.read", "automation.write", "user.read", "user.update", "quota.read"),
-		"VIEWER": own(
+			"mcp.create", "mcp.manage", "workflow.read", "workflow.write", "workflow.delete", "workflow.grant", "automation.read", "automation.write", "user.read", "user.update", "quota.read"),
+		"VIEWER": own("collector.source.read", "collector.history.read",
 			"employee.read", "workstation.read", "workspace.read",
 			"session.read", "job.read", "message.read",
 			"approval.read", "audit.read",
@@ -774,7 +777,9 @@ func (m *MemoryUserStore) ListPermissions(ctx context.Context, roles []string) (
 	}
 	out := make([]string, 0, len(grants))
 	for _, g := range grants {
-		out = append(out, g.Code)
+		if g.Scope != "NONE" {
+			out = append(out, g.Code)
+		}
 	}
 	return out, nil
 }
@@ -982,15 +987,6 @@ func sameRoles(a, b []string) bool {
 	sort.Strings(x)
 	sort.Strings(y)
 	return strings.Join(x, "\x00") == strings.Join(y, "\x00")
-}
-
-func AdminRoles(roles []string) bool {
-	for _, r := range roles {
-		if r == "ADMIN" || r == "SUPER_ADMIN" {
-			return true
-		}
-	}
-	return false
 }
 
 // ConfirmMFA is called only after a verified TOTP challenge.

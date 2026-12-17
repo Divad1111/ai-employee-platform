@@ -254,8 +254,10 @@ func (d Deps) handleEmployeeOverview(w http.ResponseWriter, r *http.Request, ses
 		writeErr(w, http.StatusNotFound, "employee 不存在")
 		return
 	}
+	// The owner fallback only grants the employee profile and Feishu binding.
+	hasRead := authz.Resolve(authz.GrantsFrom(r.Context()), "employee.read") != authz.ScopeNONE
 	sessions := make([]any, 0)
-	if d.Sessions != nil {
+	if hasRead && d.Sessions != nil {
 		all, _ := d.Sessions.List(r.Context())
 		for _, s := range all {
 			if s.EmployeeID == id && d.canSeeSession(r, sess, s, "session.read") {
@@ -264,7 +266,7 @@ func (d Deps) handleEmployeeOverview(w http.ResponseWriter, r *http.Request, ses
 		}
 	}
 	jobsOut := make([]any, 0)
-	if d.Jobs != nil {
+	if hasRead && d.Jobs != nil {
 		all, _ := d.Jobs.List(r.Context())
 		for _, j := range all {
 			if j.EmployeeID == id {
@@ -274,7 +276,7 @@ func (d Deps) handleEmployeeOverview(w http.ResponseWriter, r *http.Request, ses
 	}
 	var workflows any
 	var effectiveSkills any
-	if d.WorkflowMCP != nil {
+	if hasRead && d.WorkflowMCP != nil {
 		workflows, _ = d.WorkflowMCP.ListEmployeeWorkflows(r.Context(), id)
 		effectiveSkills, _ = d.WorkflowMCP.EffectiveSkills(r.Context(), id)
 	}

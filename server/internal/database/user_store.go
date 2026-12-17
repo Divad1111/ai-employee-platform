@@ -179,22 +179,17 @@ func (s *PostgresUserStore) Create(ctx context.Context, u *auth.User) error {
 		INSERT INTO users (id, username, password_hash, display_name, failed_attempts, locked_until,
 			email, status, last_login_at, created_at, updated_at)
 		VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, $8, $9, NOW(), NOW())
-		ON CONFLICT (username) DO UPDATE SET
-			password_hash = EXCLUDED.password_hash,
-			display_name = EXCLUDED.display_name,
-			failed_attempts = EXCLUDED.failed_attempts,
-			locked_until = EXCLUDED.locked_until,
-			email = EXCLUDED.email,
-			status = EXCLUDED.status,
-			last_login_at = EXCLUDED.last_login_at,
-			updated_at = NOW()
 		RETURNING id
 	`
 	var returnedID string
-	err := s.db.SQL.QueryRowContext(ctx, query, u.ID, u.Username, u.PasswordHash, u.DisplayName, u.FailedAttempts, lockedUntil, u.Email, u.Status, lastLogin).Scan(&returnedID)
+	tx, err := s.db.SQL.BeginTx(ctx, nil)
 	if err != nil {
-		// 兼容未迁移
-		return s.createLegacy(ctx, u)
+		return err
+	}
+	defer tx.Rollback()
+	err = tx.QueryRowContext(ctx, query, u.ID, u.Username, u.PasswordHash, u.DisplayName, u.FailedAttempts, lockedUntil, u.Email, u.Status, lastLogin).Scan(&returnedID)
+	if err != nil {
+		return err
 	}
 	if returnedID != "" {
 		u.ID = returnedID
@@ -210,25 +205,10 @@ func (s *PostgresUserStore) Create(ctx context.Context, u *auth.User) error {
 		cleanRoles = []string{"USER"}
 	}
 	u.Roles = cleanRoles
-	return s.SetRoles(ctx, u.ID, cleanRoles)
-}
-
-func (s *PostgresUserStore) createLegacy(ctx context.Context, u *auth.User) error {
-	var lockedUntil sql.NullTime
-	if !u.LockedUntil.IsZero() {
-		lockedUntil = sql.NullTime{Time: u.LockedUntil, Valid: true}
-	}
-	var returnedID string
-	err := s.db.SQL.QueryRowContext(ctx, `
-		INSERT INTO users (id, username, password_hash, display_name, failed_attempts, locked_until, created_at, updated_at)
-		VALUES ($1::uuid, $2, $3, $4, $5, $6, NOW(), NOW())
-		ON CONFLICT (username) DO UPDATE SET password_hash = EXCLUDED.password_hash, display_name = EXCLUDED.display_name, updated_at = NOW()
-		RETURNING id`, u.ID, u.Username, u.PasswordHash, u.DisplayName, u.FailedAttempts, lockedUntil).Scan(&returnedID)
-	if err != nil {
+	if err := replaceRoles(ctx, tx, u.ID, cleanRoles); err != nil {
 		return err
 	}
-	u.ID = returnedID
-	return s.SetRoles(ctx, u.ID, u.Roles)
+	return tx.Commit()
 }
 
 func (s *PostgresUserStore) Update(ctx context.Context, u *auth.User) error {
@@ -254,33 +234,35 @@ func (s *PostgresUserStore) Update(ctx context.Context, u *auth.User) error {
 }
 
 func (s *PostgresUserStore) SetRoles(ctx context.Context, userID string, roles []string) error {
-	_, err := s.db.SQL.ExecContext(ctx, `DELETE FROM user_roles WHERE user_id = $1::uuid`, userID)
+	tx, err := s.db.SQL.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
+	defer tx.Rollback()
+	if err := replaceRoles(ctx, tx, userID, roles); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func replaceRoles(ctx context.Context, tx *sql.Tx, userID string, roles []string) error {
+	if len(roles) == 0 {
+		return errors.New("至少需要一个角色")
+	}
+	var locked string
+	if err := tx.QueryRowContext(ctx, "SELECT id::text FROM users WHERE id=$1::uuid FOR UPDATE", userID).Scan(&locked); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, "DELETE FROM user_roles WHERE user_id=$1::uuid", userID); err != nil {
+		return err
+	}
 	for _, role := range roles {
-		role = strings.TrimSpace(role)
-		if role == "" {
-			continue
+		res, err := tx.ExecContext(ctx, "INSERT INTO user_roles(user_id,role_id) SELECT $1::uuid,id FROM roles WHERE name=$2", userID, strings.ToUpper(strings.TrimSpace(role)))
+		if err != nil {
+			return err
 		}
-		res, err := s.db.SQL.ExecContext(ctx, `
-			INSERT INTO user_roles (user_id, role_id)
-			SELECT $1::uuid, id FROM roles
-			WHERE UPPER(name) = UPPER($2) OR description = $2
-			ON CONFLICT DO NOTHING`, userID, role)
-		if err == nil {
-			n, _ := res.RowsAffected()
-			if n == 0 && (strings.EqualFold(role, "USER") || role == "普通用户") {
-				// 自愈：如果 roles 表由于旧库未运行最新迁移而缺少 USER 角色，自愈补齐并关联
-				_, _ = s.db.SQL.ExecContext(ctx, `
-					INSERT INTO roles (id, name, description)
-					VALUES ('00000000-0000-0000-0000-000000000005', 'USER', '普通用户')
-					ON CONFLICT (name) DO NOTHING`)
-				_, _ = s.db.SQL.ExecContext(ctx, `
-					INSERT INTO user_roles (user_id, role_id)
-					SELECT $1::uuid, id FROM roles WHERE name = 'USER'
-					ON CONFLICT DO NOTHING`, userID)
-			}
+		if n, err := res.RowsAffected(); err != nil || n != 1 {
+			return errors.New("角色不存在")
 		}
 	}
 	return nil
@@ -347,22 +329,23 @@ func (s *PostgresUserStore) ListPermissions(ctx context.Context, roles []string)
 	}
 	out := make([]string, 0, len(grants))
 	for _, g := range grants {
-		out = append(out, g.Code)
+		if g.Scope != "NONE" {
+			out = append(out, g.Code)
+		}
 	}
 	return out, nil
 }
 
 func (s *PostgresUserStore) ListRoles(ctx context.Context) ([]auth.RoleInfo, error) {
 	rows, err := s.db.SQL.QueryContext(ctx, `
-		SELECT name, description FROM roles
-		ORDER BY CASE name
-			WHEN 'SUPER_ADMIN' THEN 1
-			WHEN 'ADMIN' THEN 2
-			WHEN 'OPERATOR' THEN 3
-			WHEN 'USER' THEN 4
-			WHEN 'VIEWER' THEN 5
-			ELSE 100
-		END, name`)
+		SELECT r.name, r.description, COALESCE(p.code,''), COALESCE(rp.scope,'NONE')
+		FROM roles r
+		LEFT JOIN role_permissions rp ON r.id = rp.role_id
+		LEFT JOIN permissions p ON p.id = rp.permission_id
+		ORDER BY CASE r.name
+			WHEN 'SUPER_ADMIN' THEN 1 WHEN 'ADMIN' THEN 2 WHEN 'OPERATOR' THEN 3
+			WHEN 'USER' THEN 4 WHEN 'VIEWER' THEN 5 ELSE 100
+		END, r.name, p.code`)
 
 	if err != nil {
 		return nil, err
@@ -370,15 +353,25 @@ func (s *PostgresUserStore) ListRoles(ctx context.Context) ([]auth.RoleInfo, err
 	defer rows.Close()
 	var out []auth.RoleInfo
 	for rows.Next() {
-		var ri auth.RoleInfo
-		if err := rows.Scan(&ri.Name, &ri.Description); err != nil {
+		var name, desc string
+		var grant auth.PermissionGrant
+		if err := rows.Scan(&name, &desc, &grant.Code, &grant.Scope); err != nil {
 			return nil, err
 		}
-		gs, _ := s.ListPermissionGrants(ctx, []string{ri.Name})
-		ri.Grants = gs
-		out = append(out, ri)
+		if len(out) == 0 || out[len(out)-1].Name != name {
+			role := auth.RoleInfo{Name: name, Description: desc, Grants: []auth.PermissionGrant{}}
+			if name == "SUPER_ADMIN" {
+				role.Grants = append(role.Grants, auth.PermissionGrant{Code: "*", Scope: "ALL"})
+			}
+			out = append(out, role)
+		}
+		if name != "SUPER_ADMIN" && grant.Code != "" {
+			grant.Scope = strings.ToUpper(grant.Scope)
+			role := &out[len(out)-1]
+			role.Grants = append(role.Grants, grant)
+		}
 	}
-	return out, nil
+	return out, rows.Err()
 }
 
 func (s *PostgresUserStore) ListAllPermissions(ctx context.Context) ([]auth.PermInfo, error) {
@@ -524,74 +517,6 @@ func (s *PostgresUserStore) IsInitialized(ctx context.Context) (bool, error) {
 	var initialized bool
 	err := s.db.SQL.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM users) OR EXISTS(SELECT 1 FROM system_config WHERE key='security.initialized')`).Scan(&initialized)
 	return initialized, err
-}
-
-func fallbackPermissions(roles []string) []string {
-	perms := map[string][]string{
-		"ADMIN": {
-			"employee.read", "employee.write", "employee.delete",
-			"workstation.read", "workstation.write",
-			"workspace.read", "workspace.write",
-			"session.read", "session.write",
-			"job.read", "job.write", "job.cancel",
-			"message.read", "message.write",
-			"audit.read",
-			"approval.read", "approval.approve",
-			"secret.read", "secret.write",
-			"system.read", "system.write",
-			"enrollment.write",
-			"workflow.read", "workflow.write", "workflow.delete", "workflow.grant",
-			"automation.read", "automation.write",
-			"user.read", "user.create", "user.update", "user.disable", "user.delete",
-			"role.read", "role.create", "role.update", "role.delete",
-			"quota.read", "quota.update",
-		},
-		"OPERATOR": {
-			"employee.read", "employee.write", "workstation.read", "workspace.read",
-			"session.read", "job.read", "job.write", "job.cancel",
-			"message.read", "message.write", "approval.read",
-			"workflow.read", "workflow.grant",
-			"automation.read", "quota.read",
-		},
-		"USER": {
-			"employee.read", "employee.write", "employee.delete",
-			"workstation.read", "workstation.write",
-			"workspace.read", "workspace.write",
-			"session.read", "session.write",
-			"job.read", "job.write", "job.cancel",
-			"message.read", "message.write",
-			"audit.read",
-			"approval.read", "approval.approve",
-			"secret.read", "secret.write",
-			"system.read", "system.write",
-			"enrollment.write",
-			"workflow.read", "workflow.write", "workflow.delete", "workflow.grant",
-			"automation.read", "automation.write",
-			"backup.view", "backup.create", "backup.manage", "backup.destination", "backup.verify", "backup.delete", "backup.restore",
-			"user.read", "user.create", "user.update", "user.disable", "user.delete",
-			"role.read", "role.create", "role.update", "role.delete",
-			"quota.read", "quota.update",
-		},
-		"VIEWER": {
-			"employee.read", "workstation.read", "workspace.read",
-			"session.read", "job.read", "message.read",
-			"approval.read", "audit.read",
-			"workflow.read",
-			"automation.read",
-		},
-	}
-	seen := map[string]struct{}{}
-	var out []string
-	for _, r := range roles {
-		for _, p := range perms[r] {
-			if _, ok := seen[p]; ok {
-				continue
-			}
-			seen[p] = struct{}{}
-			out = append(out, p)
-		}
-	}
-	return out
 }
 
 // CreateInitialAdmin serializes bootstrap across server processes and commits user + roles together.

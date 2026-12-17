@@ -288,7 +288,9 @@ func (d Deps) handleMeEnhanced(w http.ResponseWriter, r *http.Request, sess *aut
 	}
 	perms := make([]map[string]string, 0, len(grants))
 	for _, g := range grants {
-		perms = append(perms, map[string]string{"name": g.Code, "scope": g.Scope})
+		if g.Scope == "OWN" || g.Scope == "ASSIGNED" || g.Scope == "ALL" {
+			perms = append(perms, map[string]string{"name": g.Code, "scope": g.Scope})
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"id": sess.UserID, "username": sess.Username, "display_name": display,
@@ -356,21 +358,9 @@ func (d Deps) handleCreateUser(w http.ResponseWriter, r *http.Request, sess *aut
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	cleanRoles := make([]string, 0, len(req.Roles))
-	for _, r := range req.Roles {
-		r = strings.TrimSpace(r)
-		if r != "" {
-			cleanRoles = append(cleanRoles, r)
-		}
-	}
-	if len(cleanRoles) == 0 {
-		cleanRoles = []string{"USER"}
-	}
-	roles := cleanRoles
-
-	// 防垂直提权：非超级管理员严禁创建超级管理员账号
-	if containsRole(roles, "SUPER_ADMIN") && !isSuperAdmin(sess) {
-		writeErr(w, http.StatusForbidden, "只有超级管理员可以创建超级管理员账号")
+	roles := normalizedRoles(req.Roles)
+	if !d.validateDelegation(r, sess, roles) {
+		writeErr(w, http.StatusForbidden, "角色不存在或超出可分配范围")
 		return
 	}
 	u := &auth.User{
@@ -495,18 +485,10 @@ func (d Deps) handlePatchUser(w http.ResponseWriter, r *http.Request, sess *auth
 		writeErr(w, http.StatusBadRequest, "无效请求体")
 		return
 	}
-	// 2. 角色只允许超级管理员改；超级管理员自己的角色不能改。
 	if req.Roles != nil {
-		if !isSuperAdmin(sess) {
-			writeErr(w, http.StatusForbidden, "只有超级管理员可以修改用户角色")
-			return
-		}
-		if containsRole(u.Roles, "SUPER_ADMIN") {
-			writeErr(w, http.StatusForbidden, "不能修改超级管理员的角色")
-			return
-		}
-		if containsRole(req.Roles, "SUPER_ADMIN") {
-			writeErr(w, http.StatusForbidden, "不能通过此接口授予超级管理员角色")
+		req.Roles = normalizedRoles(req.Roles)
+		if u.ID == sess.UserID || containsRole(u.Roles, "SUPER_ADMIN") || !d.scopeAll(r, sess, "user.grant") || !d.validateDelegation(r, sess, req.Roles) || !d.validateDelegation(r, sess, u.Roles) {
+			writeErr(w, 403, "无权调整此账号的角色或所选角色超出可分配范围")
 			return
 		}
 	}
@@ -535,18 +517,11 @@ func (d Deps) handlePatchUser(w http.ResponseWriter, r *http.Request, sess *auth
 		return
 	}
 	if req.Roles != nil {
-		cleanRoles := make([]string, 0, len(req.Roles))
-		for _, r := range req.Roles {
-			r = strings.TrimSpace(r)
-			if r != "" {
-				cleanRoles = append(cleanRoles, r)
-			}
+		if err := d.Auth.Users().SetRoles(r.Context(), u.ID, req.Roles); err != nil {
+			writeErr(w, 400, "角色更新失败")
+			return
 		}
-		if len(cleanRoles) == 0 {
-			cleanRoles = []string{"USER"}
-		}
-		_ = d.Auth.Users().SetRoles(r.Context(), u.ID, cleanRoles)
-		u.Roles = cleanRoles
+		u.Roles = req.Roles
 	}
 	if d.Audit != nil {
 		parts := []string{
@@ -708,6 +683,10 @@ func (d Deps) handleCreateRole(w http.ResponseWriter, r *http.Request, sess *aut
 		}
 		grants = append(grants, auth.PermissionGrant{Code: code, Scope: scope})
 	}
+	if !d.validateRoleGrants(r, sess, grants) {
+		writeErr(w, 403, "权限码、范围无效或超出可授予范围")
+		return
+	}
 	if err := d.Auth.Users().CreateRole(r.Context(), name, strings.TrimSpace(req.Description), grants); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
@@ -730,6 +709,10 @@ func (d Deps) handleDeleteRole(w http.ResponseWriter, r *http.Request, sess *aut
 	}
 	if auth.IsBuiltInRole(name) {
 		writeErr(w, http.StatusBadRequest, "内置角色不可删除")
+		return
+	}
+	if !d.validateDelegation(r, sess, []string{name}) {
+		writeErr(w, 403, "无权删除此角色")
 		return
 	}
 	if err := d.Auth.Users().DeleteRole(r.Context(), name); err != nil {
@@ -761,7 +744,11 @@ func (d Deps) handlePatchRolePerms(w http.ResponseWriter, r *http.Request, sess 
 		writeErr(w, http.StatusBadRequest, "需要 permission 与 scope")
 		return
 	}
-	role := r.PathValue("name")
+	role := strings.ToUpper(strings.TrimSpace(r.PathValue("name")))
+	if role == "SUPER_ADMIN" || !d.validateDelegation(r, sess, []string{role}) {
+		writeErr(w, 403, "无权调整此角色")
+		return
+	}
 	oldScope := "（未授权）"
 	if roles, err := d.Auth.Users().ListRoles(r.Context()); err == nil {
 		for _, ri := range roles {
@@ -778,6 +765,10 @@ func (d Deps) handlePatchRolePerms(w http.ResponseWriter, r *http.Request, sess 
 		}
 	}
 	newScope := strings.ToUpper(strings.TrimSpace(req.Scope))
+	if !d.validateRoleGrants(r, sess, []auth.PermissionGrant{{Code: req.Permission, Scope: newScope}}) {
+		writeErr(w, 403, "权限码、范围无效或超出可授予范围")
+		return
+	}
 	if err := d.Auth.Users().SetRolePermissionScope(r.Context(), role, req.Permission, newScope); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
@@ -823,7 +814,7 @@ func (d Deps) workstationCreatedBy(ctx context.Context, wsID string) string {
 
 func (d Deps) canManageWorkstationShare(ctx context.Context, sess *auth.Session, wsID string) bool {
 	createdBy := d.workstationCreatedBy(ctx, wsID)
-	return createdBy != "" && sess != nil && createdBy == sess.UserID
+	return createdBy != "" && sess != nil && createdBy == sess.UserID && d.resolveScope(ctx, sess, "workstation.write") != authz.ScopeNONE
 }
 
 // canWriteWorkstation 按 workstation.write 的范围判断。ALL 可写全部；OWN 只能写自己创建的。

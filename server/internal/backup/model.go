@@ -7,7 +7,7 @@ import (
 
 // 常量定义
 const (
-	FormatVersion = 1
+	FormatVersion = 2
 
 	ScopeCenterFull = "CENTER_FULL"
 
@@ -127,6 +127,7 @@ type Policy struct {
 
 // BackupRun 备份执行运行记录
 type BackupRun struct {
+	Progress     json.RawMessage  `json:"progress,omitempty"`
 	ID           string           `json:"id"`
 	PolicyID     string           `json:"policy_id,omitempty"`
 	PolicyName   string           `json:"policy_name,omitempty"`

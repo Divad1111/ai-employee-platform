@@ -10,6 +10,9 @@ import (
 func TestExportRegistryAndAuthentication(t *testing.T) {
 	ctx := context.Background()
 	svc := authTestService(t)
+	svc.ResolvePrincipal = func(_ context.Context, id string) (Principal, error) {
+		return Principal{UserID: id, ManageOwn: true}, nil
+	}
 	cred, err := svc.CreateCredential(ctx, CreateCredentialInput{
 		CredentialName: "my Jira", OwnerType: OwnerTypeUser, OwnerID: "user-a", CreatedBy: "user-a",
 		AuthType: AuthTypeToken, SecretValue: "synthetic-jira-secret",
@@ -30,7 +33,7 @@ func TestExportRegistryAndAuthentication(t *testing.T) {
 		{Name: "disabled", Endpoint: "https://disabled.example/mcp", Status: StatusDisabled},
 	}
 	for _, server := range servers {
-		if _, err := svc.CreateServer(ctx, server); err != nil {
+		if _, err := svc.CreateServer(ctx, func() CreateServerInput { server.CreatedBy = "user-a"; return server }()); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -93,7 +96,10 @@ func findServerID(t *testing.T, svc *Service, name string) string {
 func TestExportCredentialSelectionAndValidation(t *testing.T) {
 	ctx := context.Background()
 	svc := authTestService(t)
-	server, _ := svc.CreateServer(ctx, CreateServerInput{Name: "remote", Endpoint: "https://remote.example/mcp"})
+	svc.ResolvePrincipal = func(_ context.Context, id string) (Principal, error) {
+		return Principal{UserID: id, ManageOwn: true}, nil
+	}
+	server, _ := svc.CreateServer(ctx, CreateServerInput{CreatedBy: "owner", Name: "remote", Endpoint: "https://remote.example/mcp"})
 	newCredential := func(name string) *Credential {
 		t.Helper()
 		cred, err := svc.CreateCredential(ctx, CreateCredentialInput{

@@ -3,6 +3,7 @@ package backup
 import (
 	"context"
 	"fmt"
+	"log"
 	"time"
 
 	"github.com/ai-employee-platform/server/internal/backup/destination"
@@ -52,6 +53,9 @@ func (s *BackupScheduler) CalculateNextRun(expr, tz string, from time.Time) (*ti
 
 // Tick 调度心跳探测（供服务主循环定期调用）
 func (s *BackupScheduler) Tick(ctx context.Context, now time.Time) {
+	if err := s.store.RecoverInterrupted(ctx); err != nil {
+		log.Printf("检查备份心跳失败: %v", err)
+	}
 	policies, err := s.store.ListPolicies(ctx)
 	if err != nil {
 		return
@@ -76,17 +80,25 @@ func (s *BackupScheduler) Tick(ctx context.Context, now time.Time) {
 			// 计算未来的下一次执行时间并立即更新，防止重复拉起
 			next, err := s.CalculateNextRun(p.CronExpression, p.Timezone, now)
 			if err == nil {
-				_ = s.store.UpdatePolicyRunStatus(ctx, p.ID, p.LastRunAt.UTC(), p.LastRunStatus, next)
+				var last time.Time
+				if p.LastRunAt != nil {
+					last = p.LastRunAt.UTC()
+				}
+				_ = s.store.UpdatePolicyRunStatus(ctx, p.ID, last, p.LastRunStatus, next)
 			}
 
 			// 异步触发备份执行
 			go func(pol Policy) {
-				_, _ = s.executor.Execute(context.Background(), RunOptions{
+				_, err := s.executor.Execute(context.Background(), RunOptions{
 					PolicyID:       pol.ID,
 					TriggerType:    "SCHEDULED",
 					CreatedBy:      "system:scheduler",
 					DestinationIDs: pol.DestinationIDs,
 				}, s.getDest)
+				if err != nil {
+					log.Printf("定时备份 %s 失败: %v", pol.ID, err)
+					_ = s.store.UpdatePolicyRunStatus(context.Background(), pol.ID, now, StatusFailed, next)
+				}
 			}(p)
 		}
 	}

@@ -63,7 +63,7 @@ export function WorkstationDetailPage() {
     const [node, share, roleRes] = await Promise.all([
       apiGet<WS>(`/workstations/${id}`),
       apiGet<Sharing>(`/workstations/${id}/sharing`),
-      apiGet<{ items: RoleItem[] }>('/roles').catch(() => ({ items: [] as RoleItem[] })),
+      apiGet<{ items: RoleItem[] }>('/me/role-options').catch(() => ({ items: [] as RoleItem[] })),
     ])
     setWs(node)
     setRoots(node.workspace_roots?.length ? node.workspace_roots : [''])
@@ -133,12 +133,7 @@ export function WorkstationDetailPage() {
   if (err && !ws) return <div className="page"><div className="error">{err}</div></div>
   if (!ws || !sharing) return <div className="page"><p className="muted">加载中…</p></div>
 
-  const roleList = roles.length > 0 ? roles : [
-    { name: 'ADMIN', description: '管理员' },
-    { name: 'OPERATOR', description: '操作员' },
-    { name: 'USER', description: '普通用户' },
-    { name: 'VIEWER', description: '只读' },
-  ]
+  const roleList = roles
   const creator = sharing.created_by_user_id || ''
 
   return (
@@ -215,7 +210,7 @@ export function WorkstationDetailPage() {
         <div className="panel-header">
           <div>
             <h2>使用授权</h2>
-            <p>{sharing.can_manage ? '你是创建者，可以设置公用并调整角色和用户' : '只有创建者可以调整授权'}</p>
+            <p>{sharing.can_manage ? '可以设置公用并调整角色和用户' : '调整授权需要工作站创建者身份和工作站写权限'}</p>
           </div>
         </div>
         <div style={{ padding: '0 1.1rem 1.1rem' }}>

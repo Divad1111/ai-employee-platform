@@ -2,6 +2,7 @@ package backup
 
 import (
 	"archive/tar"
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/sha256"
@@ -9,43 +10,74 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/klauspost/compress/zstd"
 	"io"
 	"os"
 	"path"
 	"path/filepath"
 	"strings"
+
+	"github.com/ai-employee-platform/server/internal/backup/internal/disk"
+	"github.com/klauspost/compress/zstd"
 )
 
-func unpackVerified(ctx context.Context, raw []byte, expectedHash, expectedAlgorithm, backupID, stage string, crypto *CryptoManager) (*Manifest, error) {
-	sum := sha256.Sum256(raw)
-	if len(expectedHash) != 64 || !strings.EqualFold(hex.EncodeToString(sum[:]), expectedHash) {
+func unpackVerified(ctx context.Context, src io.Reader, expectedHash, expectedAlgorithm, backupID, stage string, crypto *CryptoManager) (*Manifest, error) {
+	// Verify before extracting. The download is disk-backed even for multi-GB archives.
+	file, err := os.CreateTemp(stage, ".archive-*")
+	if err != nil {
+		return nil, err
+	}
+	defer os.Remove(file.Name())
+	defer file.Close()
+	sum := sha256.New()
+	n, err := io.Copy(io.MultiWriter(disk.NewWriter(file), sum), io.LimitReader(src, maxStreamBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if n > maxStreamBytes {
+		return nil, fmt.Errorf("备份产物超过 32 GiB 上限")
+	}
+	if !strings.EqualFold(hex.EncodeToString(sum.Sum(nil)), expectedHash) {
 		return nil, ErrChecksumMismatch
 	}
-	encrypted := bytes.HasPrefix(raw, []byte(ArtifactMagic))
+	if _, err = file.Seek(0, io.SeekStart); err != nil {
+		return nil, err
+	}
+	raw := bufio.NewReader(file)
+	magic, err := raw.Peek(8)
+	if err != nil {
+		return nil, err
+	}
+	encrypted := string(magic) == ArtifactMagic || string(magic) == streamMagic
 	if expectedAlgorithm != "" && (expectedAlgorithm == EncryptAES256GCM) != encrypted {
 		return nil, fmt.Errorf("备份加密状态与服务端记录不一致")
 	}
 	if expectedAlgorithm != "" && expectedAlgorithm != EncryptAES256GCM && expectedAlgorithm != EncryptNone {
 		return nil, ErrUnsupportedCrypto
 	}
-	var content bytes.Buffer
+	var content io.Reader = raw
 	if encrypted {
 		if crypto == nil {
 			return nil, ErrDecryptionFailed
 		}
-		if err := crypto.DecryptArtifact(&boundedWriter{&content, MaxArtifactBytes}, bytes.NewReader(raw), EncryptAES256GCM); err != nil {
-			return nil, err
+		if string(magic) == streamMagic {
+			content, err = crypto.decryptStream(raw)
+			if err != nil {
+				return nil, err
+			}
+		} else {
+			var legacy bytes.Buffer
+			if err = crypto.DecryptArtifact(&boundedWriter{&legacy, MaxArtifactBytes}, raw, EncryptAES256GCM); err != nil {
+				return nil, err
+			}
+			content = &legacy
 		}
-	} else {
-		content.Write(raw)
 	}
-	decoder, err := zstd.NewReader(&content, zstd.WithDecoderConcurrency(1), zstd.WithDecoderMaxMemory(64<<20), zstd.WithDecoderMaxWindow(32<<20))
+	decoder, err := zstd.NewReader(content, zstd.WithDecoderConcurrency(1), zstd.WithDecoderMaxMemory(64<<20), zstd.WithDecoderMaxWindow(32<<20))
 	if err != nil {
 		return nil, err
 	}
 	defer decoder.Close()
-	tr := tar.NewReader(io.LimitReader(decoder, MaxExpandedBytes+(16<<20)))
+	tr := tar.NewReader(io.LimitReader(decoder, maxDatabaseBytes+MaxExpandedBytes+(16<<20)))
 	actual := map[string]ManifestFile{}
 	var manifest *Manifest
 	var total int64
@@ -69,12 +101,11 @@ func unpackVerified(ctx context.Context, raw []byte, expectedHash, expectedAlgor
 		if name == "" || name != path.Clean(name) || strings.Contains(name, "\\") || path.IsAbs(name) || name == ".." || strings.HasPrefix(name, "../") {
 			return nil, fmt.Errorf("非法归档路径")
 		}
-		if h.Typeflag != tar.TypeReg || h.Size < 0 || h.Size > MaxArtifactBytes {
+		if h.Typeflag != tar.TypeReg || h.Size < 0 {
 			return nil, fmt.Errorf("备份只允许有界普通文件")
 		}
-		total += h.Size
-		if total > MaxExpandedBytes {
-			return nil, fmt.Errorf("解压总大小超过上限")
+		if err := checkSize(name, h.Size, &total); err != nil {
+			return nil, err
 		}
 		if _, exists := actual[name]; exists {
 			return nil, fmt.Errorf("重复归档文件")
@@ -106,7 +137,7 @@ func unpackVerified(ctx context.Context, raw []byte, expectedHash, expectedAlgor
 			return nil, err
 		}
 		hash := sha256.New()
-		n, copyErr := io.CopyN(io.MultiWriter(f, hash), tr, h.Size)
+		n, copyErr := io.CopyN(io.MultiWriter(disk.NewWriter(f), hash), tr, h.Size)
 		closeErr := f.Close()
 		if copyErr != nil {
 			return nil, copyErr
@@ -116,7 +147,11 @@ func unpackVerified(ctx context.Context, raw []byte, expectedHash, expectedAlgor
 		}
 		actual[name] = ManifestFile{Path: name, Size: n, SHA256: hex.EncodeToString(hash.Sum(nil))}
 	}
-	if manifest == nil || manifest.FormatVersion != FormatVersion || manifest.BackupID != backupID {
+	// Force the decoder to verify its trailer and authenticate the final block.
+	if _, err = io.ReadFull(decoder, make([]byte, 1)); err != io.EOF {
+		return nil, fmt.Errorf("备份压缩流结尾无效: %v", err)
+	}
+	if manifest == nil || (manifest.FormatVersion != 1 && manifest.FormatVersion != FormatVersion) || manifest.BackupID != backupID {
 		return nil, ErrManifestMissing
 	}
 	algorithm := EncryptNone

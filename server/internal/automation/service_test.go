@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ai-employee-platform/server/internal/feishu"
 	"github.com/ai-employee-platform/server/internal/job"
 	"github.com/ai-employee-platform/server/internal/secret"
 )
@@ -279,11 +280,7 @@ type fakeNotifier struct {
 	sentChats []string
 }
 
-func (fn *fakeNotifier) NotifyJobResult(ctx context.Context, chatID, jobID, status, summary string) error {
-	fn.sentChats = append(fn.sentChats, chatID)
-	return nil
-}
-func (fn *fakeNotifier) SendText(ctx context.Context, chatID, text string) error {
+func (fn *fakeNotifier) NotifyTask(ctx context.Context, chatID string, notice feishu.TaskNotice) error {
 	fn.sentChats = append(fn.sentChats, chatID)
 	return nil
 }

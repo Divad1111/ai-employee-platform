@@ -252,3 +252,50 @@ func TestRestartRestoresTerminalCardThatMightHaveMissedFinalPatch(t *testing.T) 
 		t.Fatal("card worker did not stop")
 	}
 }
+
+func TestCardExpiryStopsRetriesAndSurvivesRestart(t *testing.T) {
+	var patches atomic.Int32
+	s := cardTestService(t, func(r *http.Request) (*http.Response, error) {
+		if strings.Contains(r.URL.Path, "tenant_access_token") {
+			return cardResponse(`{"code":0,"tenant_access_token":"test-token","expire":7200}`), nil
+		}
+		if r.Method != http.MethodPatch {
+			t.Errorf("unexpected card request %s", r.Method)
+		}
+		if patches.Add(1) == 1 {
+			return cardResponse(`{"code":99991400,"msg":"rate limited"}`), nil
+		}
+		resp := cardResponse(`{"code":230031,"msg":"expired"}`)
+		resp.StatusCode = http.StatusBadRequest
+		return resp, nil
+	})
+	ctx := context.Background()
+	c := createCardTask(t, s, "TC-expired", "oc-chat")
+	if err := s.Store.SetCardMessageID(ctx, c.ID, "om-expired"); err != nil {
+		t.Fatal(err)
+	}
+	flush := func() {
+		s.markDirty(c.ID, 0)
+		s.flushDue(ctx)
+		awaitCard(t, func() bool { s.mu.Lock(); defer s.mu.Unlock(); return !s.inFlight[c.ID] })
+	}
+	flush()
+	if _, retry := s.dirty[c.ID]; !retry {
+		t.Fatal("transient patch failure lost its retry")
+	}
+	flush()
+	s.markActiveDirty()
+	if len(s.dirty) != 0 || s.active[c.ID] {
+		t.Fatal("expired card still queued for retry or heartbeat")
+	}
+	s = NewService(s.Store, s.Feishu, s.Jobs, nil)
+	s.OnJobStatus(ctx, c.CurrentJobID, job.StatusSuccess, "final reply")
+	flush()
+	stored, err := s.Store.Get(ctx, c.ID)
+	if err != nil || !stored.CardExpired || stored.CardMessageID != "om-expired" || stored.Status != job.StatusSuccess {
+		t.Fatalf("unexpected conversation after expiry: %+v, %v", stored, err)
+	}
+	if got := patches.Load(); got != 2 {
+		t.Fatalf("expected just the transient and expired patch attempts, got %d", got)
+	}
+}

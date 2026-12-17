@@ -59,6 +59,12 @@ export type RunDestination = {
 }
 
 export type BackupRun = {
+  progress?: {
+    stage: 'DATABASE' | 'FILES' | 'PACKAGING' | 'UPLOADING' | 'VERIFYING'
+    percent: number
+    done: number
+    total: number
+  } | null
   id: string
   policy_id?: string
   policy_name?: string
@@ -191,15 +197,15 @@ export function disableBackupPolicy(id: string): Promise<{ status: string; enabl
   return apiPost<{ status: string; enabled: boolean }>(`/backups/policies/${id}/disable`)
 }
 
-export function runBackupPolicy(id: string): Promise<{ status: string; message: string }> {
-  return apiPost<{ status: string; message: string }>(`/backups/policies/${id}/run`)
+export function runBackupPolicy(id: string): Promise<{ run_id: string; status: string; message: string }> {
+  return apiPost<{ run_id: string; status: string; message: string }>(`/backups/policies/${id}/run`)
 }
 
 export function runManualBackup(data: {
   destination_ids: string[]
   encryption_enabled: boolean
-}): Promise<{ status: string; message: string }> {
-  return apiPost<{ status: string; message: string }>('/backups/manual', data)
+}): Promise<{ run_id: string; status: string; message: string }> {
+  return apiPost<{ run_id: string; status: string; message: string }>('/backups/manual', data)
 }
 
 // Runs

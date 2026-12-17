@@ -55,6 +55,10 @@ export function updateAutomation(id: string, body: Record<string, unknown>) {
   return apiPatch<Automation>(`/automations/${id}`, body)
 }
 
+export function runAutomation(id: string) {
+  return apiPost<AutomationRun>(`/automations/${id}/run`)
+}
+
 export function deleteAutomation(id: string) {
   return apiDelete<{ status: string }>(`/automations/${id}`)
 }

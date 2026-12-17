@@ -8,6 +8,7 @@ import (
 
 	"github.com/ai-employee-platform/server/internal/approval"
 	"github.com/ai-employee-platform/server/internal/auth"
+	"github.com/ai-employee-platform/server/internal/authz"
 	"github.com/ai-employee-platform/server/internal/permission"
 )
 
@@ -78,7 +79,16 @@ func (d Deps) handleListApprovals(w http.ResponseWriter, r *http.Request, sess *
 		}
 		list = out
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": list})
+	type approvalView struct {
+		*approval.Request
+		CanApprove bool `json:"can_approve"`
+	}
+	canAct := d.resolveScope(r.Context(), sess, "approval.approve") != authz.ScopeNONE
+	items := make([]approvalView, 0, len(list))
+	for _, ar := range list {
+		items = append(items, approvalView{Request: ar, CanApprove: canAct && d.canSeeApproval(r, sess, ar, "approval.approve")})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items})
 }
 
 func (d Deps) handleGetApproval(w http.ResponseWriter, r *http.Request, sess *auth.Session) {

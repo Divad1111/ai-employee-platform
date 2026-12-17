@@ -375,7 +375,7 @@ func (s *Service) Run(ctx context.Context) {
 	ids, err := s.Store.ListIDs(ctx, 0)
 	if err == nil {
 		for _, id := range ids {
-			if c, err := s.Store.Get(ctx, id); err == nil {
+			if c, err := s.Store.Get(ctx, id); err == nil && !c.CardExpired {
 				s.trackActive(id, !isTerminal(c.Status))
 				s.markDirty(id, 0)
 			}
@@ -480,6 +480,10 @@ func (s *Service) refreshCard(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
+	if c.CardExpired {
+		s.trackActive(id, false)
+		return nil
+	}
 	if c.ChatID == "" || s.Feishu == nil {
 		return nil
 	}
@@ -534,7 +538,15 @@ func (s *Service) refreshCard(ctx context.Context, id string) error {
 		}
 		return nil
 	}
-	return s.Feishu.PatchMessageCard(ctx, c.CardMessageID, content)
+	err = s.Feishu.PatchMessageCard(ctx, c.CardMessageID, content)
+	if errors.Is(err, feishu.ErrCardExpired) {
+		if err := s.Store.MarkCardExpired(ctx, id, c.CardMessageID); err != nil {
+			return fmt.Errorf("保存飞书卡片过期状态失败: %w", err)
+		}
+		s.trackActive(id, false)
+		return nil
+	}
+	return err
 }
 
 // HandleCardAction 只处理正在执行任务的停止按钮。

@@ -20,6 +20,7 @@ import {
   disableBackupPolicy,
   enableBackupPolicy,
   getBackupOverview,
+  getBackupRun,
   listBackupDestinations,
   listBackupPolicies,
   listBackupRuns,
@@ -64,6 +65,48 @@ function formatDuration(ms: number): string {
   return `${(ms / 1000).toFixed(1)}s`
 }
 
+function isActive(run: BackupRun) {
+  return ['PENDING', 'RUNNING', 'PACKAGING', 'ENCRYPTING', 'UPLOADING', 'VERIFYING'].includes(run.status)
+}
+
+function elapsedText(seconds: number) {
+  if (seconds < 60) return seconds + ' 秒'
+  if (seconds < 3600) return Math.floor(seconds / 60) + ' 分 ' + seconds % 60 + ' 秒'
+  return Math.floor(seconds / 3600) + ' 小时 ' + Math.floor(seconds / 60) % 60 + ' 分'
+}
+
+function BackupProgress({ run }: { run?: BackupRun }) {
+  const p = run?.progress
+  const stages = {
+    DATABASE: '导出数据库', FILES: '收集证书、密钥和文件', PACKAGING: '压缩并生成备份包',
+    UPLOADING: '分发到存储目标', VERIFYING: '确认目标文件已写入',
+  }
+  const stage = p ? stages[p.stage] : run?.status === 'UPLOADING' ? stages.UPLOADING : '准备备份'
+  const percent = p?.percent ?? (run?.status === 'UPLOADING' ? 82 : 0)
+  const elapsed = run?.started_at ? Math.max(0, Math.floor((Date.now() - Date.parse(run.started_at)) / 1000)) : 0
+  const eta = elapsed >= 3 && percent >= 3 && percent < 99
+    ? '预计剩余 ' + elapsedText(Math.ceil(elapsed * (100 - percent) / percent))
+    : percent >= 99 ? '即将完成' : '正在估算剩余时间'
+  const count = p && p.total > 0 && (p.stage === 'DATABASE'
+    ? p.done.toLocaleString() + ' / 约 ' + p.total.toLocaleString() + ' 行'
+    : formatBytes(p.done) + ' / ' + formatBytes(p.total))
+  return (
+    <section className="panel" aria-label="全量备份进度" style={{ marginBottom: '1rem' }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', gap: '1rem' }}>
+        <strong>全量备份 · {stage}</strong>
+        <strong>约 {percent}%</strong>
+      </div>
+      <progress aria-label="备份预估进度" value={percent} max={100}
+        style={{ width: '100%', height: '0.9rem', margin: '0.5rem 0', accentColor: 'var(--primary)' }} />
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '1rem', color: 'var(--text-secondary)', fontSize: '0.85rem' }}>
+        {count && <span>{count}</span>}
+        <span>已用 {elapsedText(elapsed)}</span>
+        <span>{eta}</span>
+      </div>
+    </section>
+  )
+}
+
 export function BackupsPage() {
   const { canAll } = usePerm()
   const canManage = canAll('backup.manage')
@@ -83,6 +126,12 @@ export function BackupsPage() {
   const [destinations, setDestinations] = useState<BackupDestination[]>([])
   const [policies, setPolicies] = useState<BackupPolicy[]>([])
   const [runs, setRuns] = useState<BackupRun[]>([])
+  const [starting, setStarting] = useState(false)
+  const [submittedID, setSubmittedID] = useState('')
+  const [pollError, setPollError] = useState('')
+  const [manualError, setManualError] = useState('')
+  const activeID = submittedID || runs.find(isActive)?.id
+  const busy = starting || !!activeID
   const [restoreJobs, setRestoreJobs] = useState<RestoreJob[]>([])
 
   // 弹窗状态
@@ -205,7 +254,7 @@ export function BackupsPage() {
         getBackupOverview().catch(() => null),
         listBackupDestinations().catch(() => ({ items: [] })),
         listBackupPolicies().catch(() => ({ items: [] })),
-        listBackupRuns({ limit: 50 }).catch(() => ({ items: [], total: 0 })),
+        listBackupRuns({ limit: 50 }),
         listRestoreJobs().catch(() => ({ items: [] })),
       ])
       setOverview(ov)
@@ -223,6 +272,53 @@ export function BackupsPage() {
   useEffect(() => {
     void loadData()
   }, [])
+
+  useEffect(() => {
+    let cancelled = false
+    if (!activeID) {
+      // Discover scheduled backups or jobs started in another window.
+      const check = async () => {
+        if (document.hidden) return
+        try {
+          const { items } = await listBackupRuns({ limit: 1 })
+          if (!cancelled && items?.[0] && isActive(items[0])) setSubmittedID(items[0].id)
+        } catch {
+          // A failed background check should not replace a visible result.
+        }
+      }
+      const interval = setInterval(check, 15000)
+      document.addEventListener('visibilitychange', check)
+      return () => {
+        cancelled = true
+        clearInterval(interval)
+        document.removeEventListener('visibilitychange', check)
+      }
+    }
+    let timer: ReturnType<typeof setTimeout>
+    const poll = async () => {
+      try {
+        const current = await getBackupRun(activeID)
+        if (cancelled) return
+        setPollError('')
+        setRuns(prev => [current, ...prev.filter(item => item.id !== current.id)])
+        setDetailRun(prev => prev?.id === current.id ? current : prev)
+        if (!isActive(current)) {
+          setSubmittedID('')
+          void loadData()
+          if (current.status === 'SUCCESS') showMsg('全量备份已完成 · 100% · ' + formatBytes(current.artifact_size))
+          else setError(current.error_message || (current.status === 'PARTIAL_SUCCESS'
+            ? '部分目标分发失败，请查看运行详情' : '备份未完成，请查看运行详情'))
+          return
+        }
+      } catch (err: any) {
+        if (cancelled) return
+        setPollError('进度更新失败，正在重试。' + err.message)
+      }
+      timer = setTimeout(poll, 2000)
+    }
+    void poll()
+    return () => { cancelled = true; clearTimeout(timer) }
+  }, [activeID])
 
   function showMsg(text: string) {
     setMsg(text)
@@ -248,12 +344,12 @@ export function BackupsPage() {
     setTestingDestID(d.id)
     try {
       const res = await testBackupDestination(d.id)
+      await loadData()
       if (res.success) {
         showMsg(`[${d.name}] ${res.message || '连通性测试通过'}`)
       } else {
         setError(`[${d.name}] 测试失败: ${res.error}`)
       }
-      void loadData()
     } catch (e: any) {
       setError(`测试发生异常: ${e.message}`)
     } finally {
@@ -277,34 +373,40 @@ export function BackupsPage() {
     }
   }
 
-  // 立即执行策略
-  async function handleRunPolicy(p: BackupPolicy) {
+  async function toggleDestination(d: BackupDestination) {
     try {
-      await runBackupPolicy(p.id)
-      showMsg(`策略 [${p.name}] 备份任务已在后台拉起`)
-      setTimeout(() => void loadData(), 1200)
-    } catch (e: any) {
-      setError(e.message)
+      await updateBackupDestination(d.id, { enabled: !d.enabled })
+      await loadData()
+    } catch (err: any) {
+      setError(err.message)
     }
   }
 
-  // 提交手动非绑定备份
-  async function handleManualSubmit(e: FormEvent) {
-    e.preventDefault()
-    if (manualDestIDs.length === 0) {
-      setError('请至少选择一个存储目标')
-      return
-    }
+  function openManual() {
+    setManualDestIDs(destinations.filter(d => d.enabled).map(d => d.id))
+    setManualEncEnabled(true)
+    setManualError('')
+    setManualModalOpen(true)
+  }
+
+  async function startBackup(policy?: BackupPolicy) {
+    if (busy) return
+    setMsg('')
+    setStarting(true)
+    setManualError('')
+    setError('')
     try {
-      await runManualBackup({
-        destination_ids: manualDestIDs,
-        encryption_enabled: manualEncEnabled,
+      const result = policy ? await runBackupPolicy(policy.id) : await runManualBackup({
+        destination_ids: manualDestIDs, encryption_enabled: manualEncEnabled,
       })
       setManualModalOpen(false)
-      showMsg('手动备份任务已成功提交并在后台执行')
-      setTimeout(() => void loadData(), 1000)
-    } catch (e: any) {
-      setError(e.message)
+      if (result.run_id) setSubmittedID(result.run_id)
+      else void loadData()
+    } catch (err: any) {
+      if (policy || !manualModalOpen) setError(err.message)
+      else setManualError(err.message)
+    } finally {
+      setStarting(false)
     }
   }
 
@@ -604,11 +706,7 @@ export function BackupsPage() {
             <button
               type="button"
               className="btn btn-primary"
-              onClick={() => {
-                setManualDestIDs(destinations.filter((d) => d.enabled).map((d) => d.id))
-                setManualEncEnabled(true)
-                setManualModalOpen(true)
-              }}
+              disabled={busy} onClick={openManual}
             >
               <IconZap size={16} />
               立即手动备份
@@ -617,6 +715,8 @@ export function BackupsPage() {
         </div>
       </div>
 
+      {activeID && <BackupProgress run={runs.find(r => r.id === activeID)} />}
+      {pollError && <p role="alert">{pollError}</p>}
       {/* 提示消息 */}
       {error && (
         <div className="panel" style={{ borderLeft: '4px solid var(--danger)', marginBottom: '1rem', color: 'var(--danger)' }}>
@@ -761,10 +861,7 @@ export function BackupsPage() {
               <button
                 type="button"
                 className="btn btn-primary"
-                onClick={() => {
-                  setManualDestIDs(destinations.filter((d) => d.enabled).map((d) => d.id))
-                  setManualModalOpen(true)
-                }}
+                disabled={busy} onClick={openManual}
               >
                 立即执行一次全量备份
               </button>
@@ -810,7 +907,7 @@ export function BackupsPage() {
                       <td>{formatBytes(r.artifact_size)}</td>
                       <td>{formatDuration(r.duration_ms)}</td>
                       <td>
-                        {r.manifest?.encryption?.algorithm === 'NONE' || !r.manifest?.encryption ? (
+                        {!r.manifest?.encryption ? '—' : r.manifest.encryption.algorithm === 'NONE' ? (
                           <span className="badge" style={{ background: '#fef3c7', color: '#b45309' }}>未加密 (压缩包)</span>
                         ) : (
                           <span className="badge badge-success">已加密 (AES-256)</span>
@@ -818,6 +915,7 @@ export function BackupsPage() {
                       </td>
                       <td>
                         <StatusBadge status={r.status} />
+                      {r.error_message && <div style={{ color: 'var(--danger)', whiteSpace: 'normal' }}>{r.error_message}</div>}
                       </td>
                       <td>
                         <button type="button" className="btn btn-sm btn-outline" onClick={() => setDetailRun(r)}>
@@ -959,7 +1057,7 @@ export function BackupsPage() {
                             type="button"
                             className="btn btn-sm btn-outline"
                             title="立即执行此策略"
-                            onClick={() => void handleRunPolicy(p)}
+                            disabled={busy} onClick={() => void startBackup(p)}
                           >
                             执行
                           </button>
@@ -1145,6 +1243,13 @@ export function BackupsPage() {
                       <button
                         type="button"
                         className="btn btn-sm btn-outline"
+                        onClick={() => void toggleDestination(d)}
+                      >
+                        {d.enabled ? '停用' : '启用'}
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-outline"
                         onClick={() => openEditDest(d)}
                       >
                         编辑
@@ -1188,10 +1293,7 @@ export function BackupsPage() {
               <button
                 type="button"
                 className="btn btn-primary"
-                onClick={() => {
-                  setManualDestIDs(destinations.filter((d) => d.enabled).map((d) => d.id))
-                  setManualModalOpen(true)
-                }}
+                disabled={busy} onClick={openManual}
               >
                 + 立即备份
               </button>
@@ -1235,7 +1337,7 @@ export function BackupsPage() {
                     <td>{formatDuration(r.duration_ms)}</td>
                     <td>{formatBytes(r.artifact_size)}</td>
                     <td>
-                      {r.manifest?.encryption?.algorithm === 'NONE' || !r.manifest?.encryption ? (
+                      {!r.manifest?.encryption ? '—' : r.manifest.encryption.algorithm === 'NONE' ? (
                         <span className="badge" style={{ background: '#fef3c7', color: '#b45309' }}>未加密 (明文压缩)</span>
                       ) : (
                         <span className="badge badge-success">AES-256-GCM</span>
@@ -1260,6 +1362,7 @@ export function BackupsPage() {
                     </td>
                     <td>
                       <StatusBadge status={r.status} />
+                      {r.error_message && <div style={{ color: 'var(--danger)', whiteSpace: 'normal' }}>{r.error_message}</div>}
                     </td>
                     <td>
                       <div style={{ display: 'flex', gap: '0.3rem' }}>
@@ -1292,7 +1395,7 @@ export function BackupsPage() {
                             恢复
                           </button>
                         )}
-                        {canDelete && (
+                        {canDelete && !isActive(r) && (
                           <button
                             type="button"
                             className="btn btn-sm btn-danger"
@@ -1846,6 +1949,7 @@ export function BackupsPage() {
                       <label key={d.id} style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '0.85rem' }}>
                         <input
                           type="checkbox"
+                          disabled={!d.enabled && !policyForm.destinationIDs.includes(d.id)}
                           checked={policyForm.destinationIDs.includes(d.id)}
                           onChange={(e) => {
                             if (e.target.checked) {
@@ -1938,7 +2042,7 @@ export function BackupsPage() {
                 ✕
               </button>
             </div>
-            <form onSubmit={handleManualSubmit}>
+            <form onSubmit={e => { e.preventDefault(); void startBackup() }}>
               <div className="modal-body" style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
                 <p style={{ margin: 0, fontSize: '0.85rem', color: 'var(--text-secondary)' }}>
                   将立即对 PostgreSQL 数据库完整事务快照、CA 证书私钥、Secret 保管箱与任务产物执行全量归档。
@@ -1946,11 +2050,18 @@ export function BackupsPage() {
 
                 <div>
                   <label className="form-label">分发存储目标 *</label>
+                  {manualError && <p role="alert" style={{ color: 'var(--danger)' }}>{manualError}</p>}
+                  {!destinations.some(d => d.enabled) && (
+                    <p>暂无已启用的存储目标。{canDest
+                      ? <button type="button" className="btn btn-sm btn-outline" onClick={() => handleTabChange('destinations')}>前往存储目标</button>
+                      : '请联系有存储目标管理权限的用户启用目标。'}</p>
+                  )}
                   <div style={{ display: 'flex', flexDirection: 'column', gap: '0.4rem' }}>
                     {destinations.map((d) => (
                       <label key={d.id} style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '0.85rem' }}>
                         <input
                           type="checkbox"
+                          disabled={!d.enabled}
                           checked={manualDestIDs.includes(d.id)}
                           onChange={(e) => {
                             if (e.target.checked) setManualDestIDs([...manualDestIDs, d.id])
@@ -1958,7 +2069,7 @@ export function BackupsPage() {
                           }}
                         />
                         <span className="badge">{d.type}</span>
-                        <span>{d.name}</span>
+                        <span>{d.name}{!d.enabled && '（已停用）'}</span>
                       </label>
                     ))}
                   </div>
@@ -1993,8 +2104,8 @@ export function BackupsPage() {
                 <button type="button" className="btn btn-secondary" onClick={() => setManualModalOpen(false)}>
                   取消
                 </button>
-                <button type="submit" className="btn btn-primary">
-                  开始生成备份
+                <button type="submit" className="btn btn-primary" disabled={busy || !manualDestIDs.length}>
+                  {starting ? '正在提交…' : '开始生成备份'}
                 </button>
               </div>
             </form>
@@ -2203,6 +2314,8 @@ export function BackupsPage() {
             <div className="modal-body" style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.8rem', fontSize: '0.85rem' }}>
                 <div><strong>Backup ID:</strong> <code>{detailRun.backup_id}</code></div>
+                {isActive(detailRun) && <div style={{ gridColumn: '1 / -1' }}><BackupProgress run={detailRun} /></div>}
+                {detailRun.error_message && <div role="alert" style={{ gridColumn: '1 / -1', color: 'var(--danger)' }}>{detailRun.error_message}</div>}
                 <div><strong>生成时间:</strong> {formatDateTime(detailRun.created_at)}</div>
                 <div><strong>耗时:</strong> {formatDuration(detailRun.duration_ms)}</div>
                 <div><strong>归档尺寸:</strong> {formatBytes(detailRun.artifact_size)}</div>
@@ -2246,6 +2359,7 @@ export function BackupsPage() {
                       <div>
                         <strong>{rd.destination_name || rd.destination_id}</strong> ({rd.destination_type})
                         <div style={{ color: 'var(--text-muted)', fontSize: '0.72rem' }}>{rd.remote_path}</div>
+                        {rd.error_message && <div style={{ color: 'var(--danger)' }}>{rd.error_message}</div>}
                       </div>
                       <StatusBadge status={rd.status} />
                     </div>

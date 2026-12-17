@@ -23,6 +23,7 @@ type Caller struct {
 	EmployeeScope *workflowmcp.Scope // employee 时非空
 	UserID        string
 	TokenID       string
+	JobGrant      string `json:"-"`
 	AllowedTools  []string
 	DeniedTools   []string
 }
@@ -44,14 +45,25 @@ func CallerFrom(ctx context.Context) *Caller {
 
 // Server MCP 服务。
 type Server struct {
-	WF       *workflowmcp.Service
-	MCPAuth  *mcpauth.Service
-	Auth     *auth.Service
-	Syncer   SkillSyncer // 可选：同步技能到工作站
-	Provider Provider
+	WF               *workflowmcp.Service
+	MCPAuth          *mcpauth.Service
+	Auth             *auth.Service
+	Syncer           SkillSyncer // 可选：同步技能到工作站
+	Provider         Provider
+	JobNotifications JobNotifications
 	// Called on every request, so binding removal and owner changes take effect.
 	ResolveEmployee func(context.Context, string, string) (string, []string, []string, error)
 	Enabled         func(context.Context, string) bool
+	CanUse          func(context.Context, string, string, bool) bool
+}
+
+// A workflow READ token alone never grants permission to send a notification.
+const JobGrantHeader = "X-AIE-Job-Grant"
+const NotifyTool = "send_platform_feishu_message"
+
+type JobNotifications interface {
+	Available(context.Context, *Caller) bool
+	Send(context.Context, *Caller, map[string]any) (any, error)
 }
 
 // Provider shares protocol and authorization across built-in MCP services.
@@ -164,6 +176,9 @@ func (s *Server) authenticate(r *http.Request) (*Caller, error) {
 		c := &Caller{SubjectID: t.SubjectID, Scope: t.Scope, TokenID: t.ID}
 		if t.SubjectType == mcpauth.SubjectEmployee {
 			c.Kind = "employee"
+			if s.JobNotifications != nil && s.Provider == nil {
+				c.JobGrant = r.Header.Get(JobGrantHeader)
+			}
 			c.CanWrite = false
 			if s.ResolveEmployee != nil {
 				owner, allowed, denied, err := s.ResolveEmployee(r.Context(), t.SubjectID, s.name())
@@ -171,6 +186,9 @@ func (s *Server) authenticate(r *http.Request) (*Caller, error) {
 					return nil, err
 				}
 				c.UserID, c.AllowedTools, c.DeniedTools = owner, allowed, denied
+			}
+			if s.CanUse != nil && !s.CanUse(r.Context(), c.UserID, s.name(), false) {
+				return nil, auth.ErrForbidden
 			}
 			if s.Provider != nil {
 				if c.UserID == "" {
@@ -198,11 +216,14 @@ func (s *Server) authenticate(r *http.Request) (*Caller, error) {
 			if err != nil || u == nil || u.Status != auth.StatusActive {
 				return nil, auth.ErrUnauthorized
 			}
+			if s.CanUse != nil && !s.CanUse(r.Context(), u.ID, s.name(), t.SubjectType == mcpauth.SubjectExternalUser) {
+				return nil, auth.ErrForbidden
+			}
 			session := &auth.Session{UserID: u.ID, Username: u.Username, Roles: u.Roles}
 			if t.SubjectType == mcpauth.SubjectExternalUser {
 				// Self-service delegation is separate from platform RBAC.
 				// Legacy external ADMIN tokens are rejected; reissue READ/WRITE.
-				if t.CreatedBy != t.SubjectID || t.ExpiresAt == nil ||
+				if t.CreatedBy != t.SubjectID || (t.ExpiresAt == nil && !t.NeverExpires) ||
 					(t.Scope != mcpauth.ScopeRead && t.Scope != mcpauth.ScopeWrite) {
 					return nil, auth.ErrForbidden
 				}
@@ -242,6 +263,9 @@ func (s *Server) authenticate(r *http.Request) (*Caller, error) {
 	if s.Auth.Authorize(r.Context(), sess, "workflow.read") != nil {
 		return nil, auth.ErrForbidden
 	}
+	if s.CanUse != nil && !s.CanUse(r.Context(), sess.UserID, s.name(), false) {
+		return nil, auth.ErrForbidden
+	}
 	canWrite := s.Auth.AuthorizeAll(r.Context(), sess, "workflow.write") == nil
 	return &Caller{
 		Kind: "admin_session", SubjectID: sess.UserID, UserID: sess.UserID,
@@ -263,6 +287,8 @@ func (s *Server) dispatch(ctx context.Context, method string, params json.RawMes
 		definitions := toolDefs()
 		if s.Provider != nil {
 			definitions = s.Provider.Tools()
+		} else if s.JobNotifications != nil && s.JobNotifications.Available(ctx, CallerFrom(ctx)) {
+			definitions = append(definitions, notificationTool())
 		}
 		tools := []map[string]any{}
 		for _, tool := range definitions {
@@ -285,6 +311,8 @@ func (s *Server) dispatch(ctx context.Context, method string, params json.RawMes
 			err = auth.ErrForbidden
 		} else if s.Provider != nil {
 			out, err = s.Provider.Call(ctx, CallerFrom(ctx), p.Name, p.Arguments)
+		} else if p.Name == NotifyTool && s.JobNotifications != nil {
+			out, err = s.JobNotifications.Send(ctx, CallerFrom(ctx), p.Arguments)
 		} else {
 			out, err = s.callTool(ctx, p.Name, p.Arguments)
 		}

@@ -27,7 +27,7 @@ func TestCredentialUpdatePersistsEditableFields(t *testing.T) {
 		t.Run(owner.kind, func(t *testing.T) {
 			changes := map[string]any{
 				"credential_name": "updated", "owner_type": owner.kind, "owner_id": owner.id,
-				"provider": "jira", "auth_type": "api_key",
+				"provider": "gitlab", "auth_type": "api_key",
 				"metadata": map[string]any{"header_name": "X-API-Key", "header_prefix": ""},
 			}
 			code, body = doJSON(t, h, "PUT", path, token, changes)
@@ -52,6 +52,27 @@ func TestCredentialUpdatePersistsEditableFields(t *testing.T) {
 				t.Fatal("editing metadata changed secret or creator")
 			}
 		})
+	}
+}
+
+func TestJiraCredentialRejectsCustomHeader(t *testing.T) {
+	h, token := setupAPI(t)
+	input := map[string]any{
+		"credential_name": "jira", "owner_type": "USER", "owner_id": "first-user",
+		"provider": "jira", "auth_type": "api_key", "secret_value": "synthetic-pat",
+		"metadata": map[string]any{"header_name": "X-API-Key", "header_prefix": ""},
+	}
+	if code, _ := doJSON(t, h, "POST", "/api/credentials", token, input); code != 400 {
+		t.Fatalf("unexpected create status %d", code)
+	}
+	delete(input, "metadata")
+	code, body := doJSON(t, h, "POST", "/api/credentials", token, input)
+	if code != 201 || body["credential"].(map[string]any)["auth_type"] != "pat" {
+		t.Fatalf("expected Jira PAT, status %d", code)
+	}
+	path := "/api/credentials/" + body["credential"].(map[string]any)["id"].(string)
+	if code, _ := doJSON(t, h, "PUT", path, token, map[string]any{"metadata": map[string]any{"header_prefix": "Basic"}}); code != 400 {
+		t.Fatalf("unexpected update status %d", code)
 	}
 }
 

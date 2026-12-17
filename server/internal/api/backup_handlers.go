@@ -1,8 +1,8 @@
 package api
 
 import (
-	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"path"
@@ -99,7 +99,7 @@ func (d Deps) handleCreateBackupDestination(w http.ResponseWriter, r *http.Reque
 					continue
 				}
 				decrypted, decErr := d.Backup.Crypto.DecryptText(ed.ConfigEncrypted)
-				if decErr == nil && decrypted != "" {
+				if decErr == nil && (decrypted != "" || ed.Type == backup.DestTypeLocal) {
 					edKey := d.getDestTargetKey(ed.Type, []byte(decrypted))
 					if edKey != "" && edKey == newKey {
 						writeErr(w, http.StatusBadRequest, fmt.Sprintf("已存在相同类型且路径相同的存储目标「%s」，不允许重复创建相同配置的目标", ed.Name))
@@ -188,7 +188,7 @@ func (d Deps) handleUpdateBackupDestination(w http.ResponseWriter, r *http.Reque
 					continue
 				}
 				decrypted, decErr := d.Backup.Crypto.DecryptText(ed.ConfigEncrypted)
-				if decErr == nil && decrypted != "" {
+				if decErr == nil && (decrypted != "" || ed.Type == backup.DestTypeLocal) {
 					edKey := d.getDestTargetKey(ed.Type, []byte(decrypted))
 					if edKey != "" && edKey == newKey {
 						writeErr(w, http.StatusBadRequest, fmt.Sprintf("已存在相同类型且路径相同的存储目标「%s」，不允许修改为重复的目标路径", ed.Name))
@@ -212,9 +212,11 @@ func (d Deps) handleUpdateBackupDestination(w http.ResponseWriter, r *http.Reque
 	if len(req.Config) > 0 && string(req.Config) != "null" && string(req.Config) != "{}" {
 		// 校验并加密新配置
 		enc, err := d.Backup.Crypto.EncryptText(string(req.Config))
-		if err == nil {
-			dest.ConfigEncrypted = enc
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, "存储目标配置加密失败")
+			return
 		}
+		dest.ConfigEncrypted = enc
 	}
 
 	dest.UpdatedBy = sess.UserID
@@ -442,14 +444,15 @@ func (d Deps) handleRunBackupPolicy(w http.ResponseWriter, r *http.Request, sess
 	}
 	id := r.PathValue("id")
 
-	// 异步拉起备份执行
-	go func() {
-		_, _ = d.Backup.RunPolicy(context.Background(), id, sess.UserID)
-	}()
-
-	d.auditUser(r, sess, "backup.policy.run", map[string]string{"policy_id": id})
+	run, err := d.Backup.RunPolicy(r.Context(), id, sess.UserID)
+	if err != nil {
+		writeBackupStartError(w, err)
+		return
+	}
+	d.auditUser(r, sess, "backup.policy.run", map[string]string{"run_id": run.ID, "policy_id": id})
 	writeJSON(w, http.StatusAccepted, map[string]string{
-		"status":  backup.StatusPending,
+		"status":  run.Status,
+		"run_id":  run.ID,
 		"message": "备份任务已提交并在后台执行中",
 	})
 }
@@ -464,24 +467,39 @@ func (d Deps) handleRunBackupManual(w http.ResponseWriter, r *http.Request, sess
 		DestinationIDs    []string `json:"destination_ids"`
 		EncryptionEnabled *bool    `json:"encryption_enabled"`
 	}
-	_ = json.NewDecoder(r.Body).Decode(&req)
-
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, "请求参数格式错误")
+		return
+	}
 	enc := true
 	if req.EncryptionEnabled != nil {
 		enc = *req.EncryptionEnabled
 	}
 
-	go func() {
-		_, _ = d.Backup.RunManualAdHoc(context.Background(), req.DestinationIDs, enc, sess.UserID)
-	}()
-
+	run, err := d.Backup.RunManualAdHoc(r.Context(), req.DestinationIDs, enc, sess.UserID)
+	if err != nil {
+		writeBackupStartError(w, err)
+		return
+	}
 	d.auditUser(r, sess, "backup.manual.run", map[string]string{
+		"run_id":             run.ID,
 		"encryption_enabled": fmt.Sprintf("%v", enc),
 	})
 	writeJSON(w, http.StatusAccepted, map[string]string{
-		"status":  backup.StatusPending,
+		"status":  run.Status,
+		"run_id":  run.ID,
 		"message": "手动备份任务已提交并在后台运行",
 	})
+}
+
+func writeBackupStartError(w http.ResponseWriter, err error) {
+	status := http.StatusBadRequest
+	if errors.Is(err, backup.ErrPolicyAlreadyBusy) {
+		status = http.StatusConflict
+	} else if errors.Is(err, backup.ErrRunCreate) {
+		status = http.StatusInternalServerError
+	}
+	writeErr(w, status, err.Error())
 }
 
 // Runs API
@@ -608,6 +626,9 @@ func (d Deps) handleGetRestoreJob(w http.ResponseWriter, r *http.Request, _ *aut
 }
 
 func (d Deps) maskDestConfig(destType, encryptedJSON string) any {
+	if encryptedJSON == "" && destType == backup.DestTypeLocal {
+		return backup.LocalConfig{Path: "/data/backups"}
+	}
 	if encryptedJSON == "" || d.Backup == nil {
 		return map[string]any{}
 	}
@@ -653,6 +674,9 @@ func (d Deps) maskDestConfig(destType, encryptedJSON string) any {
 // getDestTargetKey 解析存储目标的类型与物理路径/前缀唯一特征值，用于防止重复创建与路径冲突
 func (d Deps) getDestTargetKey(destType string, rawJSON []byte) string {
 	if len(rawJSON) == 0 {
+		if destType == backup.DestTypeLocal {
+			return "LOCAL:" + filepath.Clean("/data/backups")
+		}
 		return ""
 	}
 	switch destType {

@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { usePerm } from '../stores/permissions'
 import { apiGet, apiPost, apiDelete } from '../api/client'
 import { IconKey, IconPlus, IconRefresh, IconAlertTriangle } from '../components/Icons'
 import { EntityName } from '../components/EntityName'
@@ -10,10 +11,13 @@ type SecretMeta = {
   name: string
   masked: string
   description?: string
+  created_by?: string
   created_at?: string
 }
 
 export function SecretsPage() {
+  const { can, canAll, user } = usePerm()
+  const canWrite = can('secret.write')
   const [items, setItems] = useState<SecretMeta[]>([])
   const [name, setName] = useState('')
   const [value, setValue] = useState('')
@@ -172,7 +176,7 @@ export function SecretsPage() {
       {err ? <div className="error">{err}</div> : null}
       {msg ? <div className="ok-msg">{msg}</div> : null}
 
-      <div className="panel">
+      {canWrite && <div className="panel">
         <div className="panel-header">
           <div>
             <h2>录入新加密凭证</h2>
@@ -206,7 +210,7 @@ export function SecretsPage() {
             <span>安全加密存入</span>
           </button>
         </form>
-      </div>
+      </div>}
 
       <div className="panel">
         <div className="panel-header">
@@ -247,13 +251,13 @@ export function SecretsPage() {
                     {s.created_at ? formatDateTime(s.created_at) : '—'}
                   </td>
                   <td>
-                    <button
+                    {canWrite && (canAll('secret.write') || (!!user?.id && s.created_by === user.id)) && <button
                       type="button"
                       className="btn-danger btn-sm"
                       onClick={() => openDeleteModal(s)}
                     >
                       销毁凭证
-                    </button>
+                    </button>}
                   </td>
                 </tr>
               ))}

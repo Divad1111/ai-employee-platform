@@ -21,11 +21,11 @@ func (s *PostgresStore) Save(ctx context.Context, t *Token) error {
 	_, err := s.db.ExecContext(ctx, `
 		INSERT INTO mcp_tokens (
 			id, token_hash, subject_type, subject_id, scope, label,
-			expires_at, revoked_at, last_used_at, created_by, created_at, service
-		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
+			expires_at, revoked_at, last_used_at, created_by, created_at, service, never_expires
+		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
 		t.ID, t.TokenHash, t.SubjectType, t.SubjectID, t.Scope, t.Label,
 		nullTime(t.ExpiresAt), nullTime(t.RevokedAt), nullTime(t.LastUsedAt),
-		t.CreatedBy, t.CreatedAt, t.Service,
+		t.CreatedBy, t.CreatedAt, t.Service, t.NeverExpires,
 	)
 	return err
 }
@@ -33,7 +33,7 @@ func (s *PostgresStore) Save(ctx context.Context, t *Token) error {
 func (s *PostgresStore) GetByHash(ctx context.Context, hash string) (*Token, error) {
 	row := s.db.QueryRowContext(ctx, `
 		SELECT id, token_hash, subject_type, subject_id, scope, label,
-		       expires_at, revoked_at, last_used_at, created_by, created_at, service
+		       expires_at, revoked_at, last_used_at, created_by, created_at, service, never_expires
 		FROM mcp_tokens WHERE token_hash = $1`, hash)
 	return scanToken(row)
 }
@@ -41,7 +41,7 @@ func (s *PostgresStore) GetByHash(ctx context.Context, hash string) (*Token, err
 func (s *PostgresStore) GetByID(ctx context.Context, id string) (*Token, error) {
 	row := s.db.QueryRowContext(ctx, `
 		SELECT id, token_hash, subject_type, subject_id, scope, label,
-		       expires_at, revoked_at, last_used_at, created_by, created_at, service
+		       expires_at, revoked_at, last_used_at, created_by, created_at, service, never_expires
 		FROM mcp_tokens WHERE id = $1`, id)
 	return scanToken(row)
 }
@@ -49,7 +49,7 @@ func (s *PostgresStore) GetByID(ctx context.Context, id string) (*Token, error) 
 func (s *PostgresStore) ListBySubject(ctx context.Context, subjectType, subjectID string) ([]*Token, error) {
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT id, token_hash, subject_type, subject_id, scope, label,
-		       expires_at, revoked_at, last_used_at, created_by, created_at, service
+		       expires_at, revoked_at, last_used_at, created_by, created_at, service, never_expires
 		FROM mcp_tokens WHERE subject_type = $1 AND subject_id = $2
 		ORDER BY created_at DESC`, subjectType, subjectID)
 	if err != nil {
@@ -103,7 +103,7 @@ func scanToken(row scannable) (*Token, error) {
 	var t Token
 	var exp, rev, used sql.NullTime
 	err := row.Scan(&t.ID, &t.TokenHash, &t.SubjectType, &t.SubjectID, &t.Scope, &t.Label,
-		&exp, &rev, &used, &t.CreatedBy, &t.CreatedAt, &t.Service)
+		&exp, &rev, &used, &t.CreatedBy, &t.CreatedAt, &t.Service, &t.NeverExpires)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}

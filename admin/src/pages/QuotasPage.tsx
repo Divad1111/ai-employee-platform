@@ -103,16 +103,7 @@ export function QuotasPage() {
       }))
     }
     if (resourceType === 'ROLE') {
-      const src = roles.length
-        ? roles
-        : [
-            { name: 'USER', description: '普通用户' },
-            { name: 'VIEWER', description: '只读' },
-            { name: 'OPERATOR', description: '操作员' },
-            { name: 'ADMIN', description: '管理员' },
-          ]
-
-      return src
+      return roles
         .filter((r) => r.name !== 'SUPER_ADMIN')
         .map((r) => ({
           value: r.name,
@@ -155,7 +146,7 @@ export function QuotasPage() {
         canReadAll && can('user.read') ? apiGet<{ items: UserRow[] }>('/users').catch(() => ({ items: [] as UserRow[] })) : Promise.resolve({ items: [] as UserRow[] }),
         can('workstation.read') ? apiGet<{ items: WSRow[] }>('/workstations').catch(() => ({ items: [] as WSRow[] })) : Promise.resolve({ items: [] as WSRow[] }),
         can('employee.read') ? apiGet<{ items: EmpRow[] }>('/employees').catch(() => ({ items: [] as EmpRow[] })) : Promise.resolve({ items: [] as EmpRow[] }),
-        canReadAll && can('role.read') ? apiGet<{ items: RoleItem[] }>('/roles').catch(() => ({ items: [] as RoleItem[] })) : Promise.resolve({ items: [] as RoleItem[] }),
+        canReadAll && canUpdate ? apiGet<{ items: RoleItem[] }>('/me/role-options').catch(() => ({ items: [] as RoleItem[] })) : Promise.resolve({ items: [] as RoleItem[] }),
       ])
       setMyQuota(mine)
       setItems(q.items || [])
@@ -172,7 +163,7 @@ export function QuotasPage() {
 
   useEffect(() => {
     if (ready) void load()
-  }, [ready, canReadAll, canReadPolicies])
+  }, [ready, canReadAll, canReadPolicies, canUpdate])
 
   const onSave = async (e: FormEvent) => {
     e.preventDefault()

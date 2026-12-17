@@ -39,18 +39,19 @@ var (
 
 // Token MCP Token 元数据（不含明文）。
 type Token struct {
-	ID          string     `json:"id"`
-	Service     string     `json:"service"`
-	TokenHash   string     `json:"-"`
-	SubjectType string     `json:"subject_type"`
-	SubjectID   string     `json:"subject_id"`
-	Scope       string     `json:"scope"`
-	Label       string     `json:"label"`
-	ExpiresAt   *time.Time `json:"expires_at,omitempty"`
-	RevokedAt   *time.Time `json:"revoked_at,omitempty"`
-	LastUsedAt  *time.Time `json:"last_used_at,omitempty"`
-	CreatedBy   string     `json:"created_by"`
-	CreatedAt   time.Time  `json:"created_at"`
+	ID           string     `json:"id"`
+	Service      string     `json:"service"`
+	TokenHash    string     `json:"-"`
+	SubjectType  string     `json:"subject_type"`
+	SubjectID    string     `json:"subject_id"`
+	Scope        string     `json:"scope"`
+	Label        string     `json:"label"`
+	NeverExpires bool       `json:"never_expires"`
+	ExpiresAt    *time.Time `json:"expires_at,omitempty"`
+	RevokedAt    *time.Time `json:"revoked_at,omitempty"`
+	LastUsedAt   *time.Time `json:"last_used_at,omitempty"`
+	CreatedBy    string     `json:"created_by"`
+	CreatedAt    time.Time  `json:"created_at"`
 }
 
 // IssueResult 签发结果（明文仅返回一次）。
@@ -94,7 +95,7 @@ func (s *Service) IssueFor(ctx context.Context, service, subjectType, subjectID,
 	if subjectType != SubjectEmployee && subjectType != SubjectUser && subjectType != SubjectExternalUser {
 		return nil, fmt.Errorf("%w: subject_type", ErrInvalidToken)
 	}
-	if subjectType == SubjectExternalUser && (subjectID == "" || createdBy != subjectID || expiresIn <= 0 || (scope != ScopeRead && scope != ScopeWrite)) {
+	if subjectType == SubjectExternalUser && (subjectID == "" || createdBy != subjectID || expiresIn < 0 || (scope != ScopeRead && scope != ScopeWrite)) {
 		return nil, fmt.Errorf("%w: external authorization", ErrInvalidToken)
 	}
 	if subjectType == SubjectExternalUser && scope == ScopeWrite {
@@ -119,15 +120,16 @@ func (s *Service) IssueFor(ctx context.Context, service, subjectType, subjectID,
 	}
 	now := time.Now().UTC()
 	t := &Token{
-		Service:     service,
-		ID:          idgen.New("MCP"),
-		TokenHash:   hash,
-		SubjectType: subjectType,
-		SubjectID:   subjectID,
-		Scope:       scope,
-		Label:       label,
-		CreatedBy:   createdBy,
-		CreatedAt:   now,
+		Service:      service,
+		NeverExpires: subjectType == SubjectExternalUser && expiresIn == 0,
+		ID:           idgen.New("MCP"),
+		TokenHash:    hash,
+		SubjectType:  subjectType,
+		SubjectID:    subjectID,
+		Scope:        scope,
+		Label:        label,
+		CreatedBy:    createdBy,
+		CreatedAt:    now,
 	}
 	if expiresIn > 0 {
 		exp := now.Add(expiresIn)

@@ -1,5 +1,6 @@
 /** 工作流MCP 前端类型与 API */
-import { apiDelete, apiGet, apiPost, apiPut, apiRequest, setSessionPresent } from './client'
+import { apiDelete, apiGet, apiPost, apiPut, apiRequest } from './client'
+import { expireSession } from '../stores/session'
 import { rebuildSavedIndex } from './savedIndex'
 
 export type Workflow = {
@@ -46,6 +47,7 @@ export type MCPToken = {
   label: string
   created_at: string
   revoked_at?: string
+  never_expires?: boolean
   expires_at?: string
   last_used_at?: string
 }
@@ -98,7 +100,7 @@ export async function readSkillAsset(id: string, path: string): Promise<{ blob: 
   const res = await fetch(`/api/workflow-mcp/skills/${encodeURIComponent(id)}/file?path=${encodeURIComponent(path)}`, { headers })
   if (!res.ok) {
     const body = await res.json().catch(() => ({})) as { error?: string }
-    if (res.status === 401) setSessionPresent(false)
+    if (res.status === 401) expireSession()
     if (res.status === 409) throw new SkillAssetConflict('资产已被其他人更新，请比较最新内容后重试')
     throw new Error(body.error || `读取文件失败 (${res.status})`)
   }
@@ -118,7 +120,7 @@ export async function patchSkillAssets(id: string, revision: number, writes: { p
   const res = await fetch(`/api/workflow-mcp/skills/${encodeURIComponent(id)}/assets`, { method: 'PATCH', headers, body })
   const result = await res.json() as { error?: string; changed: boolean; revision: number; content_hash: string; skill: SkillPackage; files: SkillAsset[] }
   if (!res.ok) {
-    if (res.status === 401) setSessionPresent(false)
+    if (res.status === 401) expireSession()
     if (res.status === 409) throw new SkillAssetConflict('技能包已被其他人更新，本地草稿已保留')
     throw new Error(result.error || `保存失败 (${res.status})`)
   }

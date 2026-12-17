@@ -13,9 +13,6 @@ func (s *Service) RequiresMFA(ctx context.Context, roles []string) bool {
 	if !s.EnforceAdminMFA {
 		return false
 	}
-	if AdminRoles(roles) {
-		return true
-	}
 	grants, err := s.users.ListPermissionGrants(ctx, roles)
 	if err != nil {
 		return true
@@ -24,9 +21,20 @@ func (s *Service) RequiresMFA(ctx context.Context, roles []string) bool {
 		if strings.EqualFold(g.Scope, "NONE") {
 			continue
 		}
+		// MCP creation always records the caller as owner. Even an ALL grant
+		// cannot manage another user's service, so it is not an admin capability.
+		if g.Code == "mcp.create" {
+			continue
+		}
 		_, action, _ := strings.Cut(g.Code, ".")
-		mutation := action == "write" || action == "create" || action == "update" || action == "delete" || action == "manage" || action == "grant" || action == "restore" || action == "approve" || action == "deploy" || action == "console"
-		if g.Code == "*" || (strings.EqualFold(g.Scope, "ALL") && mutation) {
+		if g.Code == "*" {
+			return true
+		}
+		if !strings.EqualFold(g.Scope, "ALL") {
+			continue
+		}
+		switch action {
+		case "write", "create", "update", "delete", "manage", "grant", "restore", "approve", "deploy", "console", "disable", "credential", "destination", "verify":
 			return true
 		}
 	}

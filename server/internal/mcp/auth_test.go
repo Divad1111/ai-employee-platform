@@ -149,3 +149,43 @@ func TestInvalidAuthMetadataRejected(t *testing.T) {
 		}
 	}
 }
+func TestJiraPATCanonicalHeaders(t *testing.T) {
+	ctx := context.Background()
+	for _, kind := range []string{AuthTypeAPIKey, AuthTypeBearer, AuthTypePAT, ""} {
+		s := authTestService(t)
+		meta := map[string]any{"header_name": "Authorization", "header_prefix": "Bearer", "label": "original"}
+		c, e := s.CreateCredential(ctx, CreateCredentialInput{CredentialName: "test", Provider: " Jira ", AuthType: kind, SecretValue: "synthetic-pat", Metadata: meta})
+		if e != nil || c.AuthType != AuthTypePAT || c.Metadata["label"] != "original" || len(c.Metadata) != 1 || len(meta) != 3 {
+			t.Fatal("normalization", kind, e)
+		}
+		updated, e := s.UpdateCredential(ctx, c.ID, CreateCredentialInput{CredentialName: "updated", AuthType: "api_key"})
+		if e != nil || updated.AuthType != AuthTypePAT || updated.SecretRef != c.SecretRef {
+			t.Fatal("update", e)
+		}
+		if _, err := s.UpdateCredential(ctx, c.ID, CreateCredentialInput{SecretValue: "replacement", Metadata: map[string]any{"header_prefix": "Basic"}}); err == nil {
+			t.Fatal("accepted wrong scheme")
+		}
+		result, e := s.ResolveAuthentication(ctx, c.ID, TransportHTTP)
+		if e != nil || len(result.Headers) != 1 || result.Headers["Authorization"] != "Bearer synthetic-pat" {
+			t.Fatal("wrong Jira header", e)
+		}
+	}
+}
+
+func TestJiraCredentialRejectsInvalidSettings(t *testing.T) {
+	s := authTestService(t)
+	for _, tc := range []struct {
+		kind, value string
+		meta        map[string]any
+	}{
+		{"basic", "synthetic", nil}, {"pat", "", nil}, {"pat", "Bearer synthetic", nil},
+		{"api_key", "synthetic", map[string]any{"header_name": "X-Key"}},
+		{"pat", "synthetic", map[string]any{"header_prefix": ""}},
+		{"pat", "synthetic", map[string]any{"header_prefix": "Token"}},
+	} {
+		_, err := s.CreateCredential(context.Background(), CreateCredentialInput{CredentialName: "test", Provider: "jira", AuthType: tc.kind, SecretValue: tc.value, Metadata: tc.meta})
+		if err == nil || strings.Contains(err.Error(), "synthetic") {
+			t.Fatal("invalid configuration accepted or echoed")
+		}
+	}
+}
