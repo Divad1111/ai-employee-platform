@@ -18,6 +18,8 @@ type MemoryStore struct {
 	knowledge  map[string]*KnowledgeDoc
 	aliases    map[string]string // alias -> docID
 	chunks     map[string][]KnowledgeChunk
+	writes     map[string]map[string]string
+	history    []KnowledgeEvent
 	grants     map[string]map[string]EmployeeGrant // employeeID -> workflowID -> grant
 }
 
@@ -30,6 +32,7 @@ func NewMemoryStore() *MemoryStore {
 		knowledge:  map[string]*KnowledgeDoc{},
 		aliases:    map[string]string{},
 		chunks:     map[string][]KnowledgeChunk{},
+		writes:     map[string]map[string]string{},
 		grants:     map[string]map[string]EmployeeGrant{},
 	}
 }
@@ -263,6 +266,9 @@ func (m *MemoryStore) DeleteKnowledge(_ context.Context, id string) error {
 	}
 	for _, a := range d.Aliases {
 		delete(m.aliases, a)
+	}
+	for _, docs := range m.writes {
+		delete(docs, id)
 	}
 	delete(m.knowledge, id)
 	delete(m.chunks, id)

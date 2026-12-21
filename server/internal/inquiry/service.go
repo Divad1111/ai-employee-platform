@@ -259,7 +259,7 @@ func (s *Service) HandleInquiryEvent(ctx context.Context, wsID string, ev *aiev1
 		for i, o := range options {
 			cardOpts[i] = feishu.InquiryCardOption{OptionID: o.OptionID, Name: o.Name}
 		}
-		card := feishu.BuildInquiryCard(jobID, empName, inquiryID, msgText, cardOpts, inq.AllowText)
+		card := feishu.BuildInquiryCard(jobID, feishu.FormatEmployee(empName, empID), inquiryID, msgText, cardOpts, inq.AllowText)
 		send := func(ctx context.Context) error {
 			_, sdkSender := s.feishu.Sender.(*feishu.SDKSender)
 			if s.feishu.Sender != nil && !sdkSender {

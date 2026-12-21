@@ -14,6 +14,7 @@ import (
 )
 
 func TestService_SDKIntegration(t *testing.T) {
+	const jobContent = `{"schema":"2.0","body":{"elements":[{"tag":"button"}]}}`
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/open-apis/auth/v3/tenant_access_token/internal" {
 			w.Header().Set("Content-Type", "application/json")
@@ -26,6 +27,24 @@ func TestService_SDKIntegration(t *testing.T) {
 			return
 		}
 		if r.URL.Path == "/open-apis/im/v1/messages" {
+			var req map[string]string
+			var card feishu.Card
+			if json.NewDecoder(r.Body).Decode(&req) != nil || req["msg_type"] != "interactive" ||
+				json.Unmarshal([]byte(req["content"]), &card) != nil || card.Schema != "2.0" ||
+				card.Body == nil || len(card.Body.Elements) == 0 || card.Header == nil {
+				t.Errorf("expected a card 2.0 message, got %v", req)
+			} else if req["receive_id"] == "ou_task" {
+				if card.Header.Title.Content != "平台任务 · alice" || card.Body.Elements[0]["tag"] != "markdown" ||
+					card.Body.Elements[0]["content"] != jobContent {
+					t.Errorf("job output must stay in the message body: %v", card)
+				}
+			} else if req["receive_id"] == "oc_test_chat_001" {
+				if card.Body.Elements[0]["content"] != "Job Completed" {
+					t.Errorf("missing SDK reply: %v", card.Body)
+				}
+			} else if card.Header.Title.Content != "飞书通信测试" || card.Body.Elements[0]["content"] != "Hello Feishu" {
+				t.Errorf("existing card was changed: %v", card)
+			}
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"code": 0,
@@ -95,6 +114,9 @@ func TestService_SDKIntegration(t *testing.T) {
 	err = sender.Send(ctx, feishu.Reply{ChatID: "oc_test_chat_001", Content: "Job Completed"})
 	if err != nil {
 		t.Fatalf("SDKSender.Send failed: %v", err)
+	}
+	if _, err := svc.SendJobCard(ctx, "test_app", "ou_task", "alice", jobContent, "job-key"); err != nil {
+		t.Fatal(err)
 	}
 }
 

@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/ai-employee-platform/server/internal/mcpauth"
 	"github.com/ai-employee-platform/server/internal/workflowmcp"
 )
 
@@ -19,7 +20,7 @@ func notificationTool() map[string]any {
 			"type": "object", "additionalProperties": false, "required": []string{"username", "text"},
 			"properties": map[string]any{
 				"username": map[string]any{"type": "string", "description": "平台登录用户名，精确匹配"},
-				"text":     map[string]any{"type": "string", "maxLength": 2000, "description": "纯文本，合并同一次提交的所有问题"},
+				"text":     map[string]any{"type": "string", "maxLength": 2000, "description": "飞书卡片 2.0 的 Markdown 正文，合并同一次提交的所有问题，无需填写卡片 JSON"},
 				"revision": map[string]any{"type": "string", "description": "通知 SVN 提交人时必填，单个版本号，例如 r229457"},
 			},
 		},
@@ -61,7 +62,7 @@ func toolDefs() []map[string]any {
 		tool("search_knowledge", "检索知识库", obj(map[string]any{"query": str, "limit": num, "namespace": str}, "query")),
 		tool("get_knowledge", "获取知识文档", obj(map[string]any{"id": str}, "id")),
 		tool("search_cases", "检索 cases 命名空间", obj(map[string]any{"query": str, "limit": num}, "query")),
-		tool("upsert_knowledge", "创建或更新知识（需写权限）", obj(map[string]any{"path": str, "content": str, "bump": str}, "path", "content")),
+		tool("upsert_knowledge", "创建或更新知识。数字员工只能修改单独授权的已有文档，须先通过 get_knowledge 读取，使用返回的完整 path 和 version 作为 expected_version。content 是完整 Markdown，可包含元数据。", obj(map[string]any{"path": str, "content": str, "bump": str, "expected_version": str}, "path", "content")),
 		tool("delete_knowledge", "删除知识（需写权限）", obj(map[string]any{"id": str}, "id")),
 
 		tool("reload_resources", "重建知识检索索引", obj(map[string]any{})),
@@ -82,7 +83,8 @@ func (s *Server) callTool(ctx context.Context, name string, args map[string]any)
 	if strings.HasPrefix(name, "delete_") && (caller == nil || !caller.CanDelete) {
 		return nil, fmt.Errorf("需要全局删除权限")
 	}
-	if needWrite[name] && !strings.HasPrefix(name, "delete_") && (caller == nil || !caller.CanWrite) {
+	employeeEdit := name == "upsert_knowledge" && caller != nil && caller.Kind == "employee" && caller.EmployeeScope != nil && caller.Scope == mcpauth.ScopeEmployeeWorkflow
+	if needWrite[name] && !strings.HasPrefix(name, "delete_") && !employeeEdit && (caller == nil || !caller.CanWrite) {
 		return nil, fmt.Errorf("需要写权限")
 	}
 
@@ -277,6 +279,13 @@ func (s *Server) callTool(ctx context.Context, name string, args map[string]any)
 		}
 		return filterKnowledge(caller, hits), nil
 	case "upsert_knowledge":
+		if employeeEdit {
+			doc, err := s.WF.EditEmployeeKnowledge(ctx, caller.SubjectID, str("path"), str("content"), str("expected_version"))
+			if err != nil {
+				return nil, err
+			}
+			return map[string]any{"status": "ok", "action": "updated", "id": doc.ID, "path": doc.Path, "version": doc.Version}, nil
+		}
 		doc, action, err := s.WF.UpsertKnowledgeMD(ctx, str("path"), str("content"), str("bump"))
 		if err != nil {
 			return nil, err

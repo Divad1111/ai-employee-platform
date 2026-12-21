@@ -55,8 +55,8 @@ func TestCardCodeSurvivesSerializationWithoutActiveMentions(t *testing.T) {
 
 func TestPlatformCardsUseV2(t *testing.T) {
 	for _, card := range []*feishu.Card{
-		feishu.BuildTaskCreatedCard("job", "员工", "任务", ""),
-		feishu.BuildTaskFailedCard(errors.New("失败"), ""),
+		feishu.BuildTaskCreatedCard("job", "EMP-1", "员工", "任务", ""),
+		feishu.BuildTaskFailedCard("EMP-1", "员工", errors.New("失败"), ""),
 		feishu.BuildJobResultCard("job", "SUCCESS", "done"),
 		feishu.BuildWelcomeP2PCard("用户", "ou", "oc"),
 		feishu.BuildWelcomeGroupCard("测试群", "oc"),

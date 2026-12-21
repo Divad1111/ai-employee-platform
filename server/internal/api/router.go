@@ -195,6 +195,7 @@ func NewRouter(d Deps) http.Handler {
 	mux.HandleFunc("GET /api/jobs/{id}/token-usage", d.requirePerm("job.read", d.handleGetJobTokenUsage))
 	mux.HandleFunc("POST /api/jobs/{id}/token-usage", d.requirePerm("job.write", d.handleUpsertJobTokenUsage))
 	mux.HandleFunc("POST /api/jobs/{id}/transition", d.requirePerm("job.write", d.handleJobTransition))
+	mux.HandleFunc("POST /api/jobs/{id}/recover", d.requirePerm("job.cancel", d.handleRecoverJob))
 	mux.HandleFunc("POST /api/jobs/{id}/cancel", d.requirePerm("job.cancel", d.handleCancelJob))
 
 	// Messages
@@ -247,6 +248,9 @@ func NewRouter(d Deps) http.Handler {
 	mux.HandleFunc("GET /api/workflow-mcp/search", d.requirePerm("workflow.read", d.handleUnifiedSearch))
 	mux.HandleFunc("POST /api/workflow-mcp/import", d.requirePerm("workflow.write", d.onlyAll("workflow.write", d.handleImportWorkflowMCP)))
 
+	for _, route := range []string{"GET /api/employees/{id}/knowledge-access", "PUT /api/employees/{id}/knowledge-access", "GET /api/employees/{id}/knowledge-access/history", "POST /api/employees/{id}/knowledge-access/restore"} {
+		mux.HandleFunc(route, d.requirePerm("workflow.grant", d.onlyAll("workflow.write", d.handleEmployeeKnowledgeAccess)))
+	}
 	mux.HandleFunc("GET /api/employees/{id}/workflows", d.requirePerm("workflow.grant", d.handleListEmployeeWorkflows))
 	mux.HandleFunc("POST /api/employees/{id}/workflows", d.requirePerm("workflow.grant", d.handleGrantEmployeeWorkflow))
 	mux.HandleFunc("DELETE /api/employees/{id}/workflows", d.requirePerm("workflow.grant", d.handleRevokeEmployeeWorkflow))
@@ -1562,6 +1566,27 @@ func (d Deps) handleJobTransition(w http.ResponseWriter, r *http.Request, sess *
 		d.Scheduler.Release(j.WorkstationID)
 	}
 	writeJSON(w, http.StatusOK, j)
+}
+
+func (d Deps) handleRecoverJob(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	j, err := d.Jobs.Get(r.Context(), r.PathValue("id"))
+	if err != nil || j == nil {
+		writeErr(w, http.StatusNotFound, "任务不存在")
+		return
+	}
+	if !d.canAccessJob(r, sess, j, "job.cancel") {
+		writeErr(w, http.StatusForbidden, "无权核实该任务")
+		return
+	}
+	if d.Scheduler == nil {
+		writeErr(w, http.StatusServiceUnavailable, "调度器不可用")
+		return
+	}
+	if err := d.Scheduler.RecoverJob(r.Context(), j.ID, sess.UserID); err != nil {
+		writeErr(w, http.StatusConflict, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]bool{"requested": true})
 }
 
 func (d Deps) handleCancelJob(w http.ResponseWriter, r *http.Request, sess *auth.Session) {

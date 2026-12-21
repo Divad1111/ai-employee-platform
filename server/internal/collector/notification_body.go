@@ -99,21 +99,18 @@ func (body notificationBody) text() string {
 	return out.String()
 }
 
-// Feishu custom webhooks ignore post text styles. Use card Markdown there and
-// structured post elements for the user-authenticated chat API.
-func (body notificationBody) payload(webhook bool) (string, any) {
+func (body notificationBody) card() *feishu.Card {
+	var status, subtitle string
 	for _, line := range body {
 		if hasEdit(line) {
-			if webhook {
-				card := feishu.NewCard("工作采集中心", feishu.CardTemplateTurquoise, "内容变更", "绿色加粗为新增，红色删除线为移除")
-				// cardMarkdown 已对原文转义，保留生成的差异色和链接。
-				card.Add(feishu.CardElement{"tag": "markdown", "content": body.cardMarkdown()})
-				return "interactive", card
-			}
-			return "post", map[string]any{"zh_cn": map[string]any{"content": body}}
+			status, subtitle = "内容变更", "绿色加粗为新增，红色删除线为移除"
+			break
 		}
 	}
-	return "text", map[string]string{"text": body.text()}
+	card := feishu.NewCard("工作采集中心", feishu.CardTemplateTurquoise, status, subtitle)
+	// cardMarkdown 已对原文转义，保留生成的差异色和链接。
+	card.Add(feishu.CardElement{"tag": "markdown", "content": body.cardMarkdown()})
+	return card
 }
 
 func escapeCardText(value string) string {

@@ -2,7 +2,6 @@ package collector
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
@@ -42,7 +41,7 @@ func (s *Service) TestNotification(ctx context.Context, owner string) (*Notifica
 		zone = time.UTC
 	}
 	now := time.Now()
-	message := "【工作采集中心】测试通知\n收到此消息表示通知通道可用。\n发送时间：" + now.In(zone).Format("2006-01-02 15:04:05 -07:00")
+	message := "测试通知\n收到此消息表示通知通道可用。\n发送时间：" + now.In(zone).Format("2006-01-02 15:04:05 -07:00")
 	channel, err := s.sendNotification(ctx, owner, p, c, notificationBody{plainLine(message)}, "test-"+randomID())
 	if err != nil {
 		return nil, err
@@ -53,13 +52,9 @@ func (s *Service) TestNotification(ctx context.Context, owner string) (*Notifica
 // The real outbox and the test button must use the same transport and identity.
 // Do not fall back to a different destination or to platform application rights.
 func (s *Service) sendNotification(ctx context.Context, owner string, p Profile, c Credentials, message notificationBody, deliveryID string) (string, error) {
-	msgType, payload := message.payload(c.BotWebhook != "")
+	card := message.card()
 	if c.BotWebhook != "" {
-		key := "content"
-		if msgType == "interactive" {
-			key = "card"
-		}
-		out, err := s.request(ctx, "POST", c.BotWebhook, "", nil, map[string]any{"msg_type": msgType, key: payload})
+		out, err := s.request(ctx, "POST", c.BotWebhook, "", nil, map[string]any{"msg_type": "interactive", "card": card})
 		if err != nil {
 			return "", fmt.Errorf("群机器人发送失败：%w；请检查 Webhook、关键词、IP 白名单或签名设置", err)
 		}
@@ -79,9 +74,8 @@ func (s *Service) sendNotification(ctx context.Context, owner string, p Profile,
 	if len(chatID) > 256 || !notificationChatID.MatchString(chatID) {
 		return "", errors.New("通知群 Chat ID 应为 oc_ 开头的群标识，请从飞书群设置复制，不要填写群名或邀请链接")
 	}
-	content, _ := json.Marshal(payload)
 	data, err := s.Feishu(ctx, owner, "user", "POST", "/open-apis/im/v1/messages", url.Values{"receive_id_type": {"chat_id"}},
-		map[string]any{"receive_id": chatID, "msg_type": msgType, "content": string(content), "uuid": digest(deliveryID)[:32]})
+		map[string]any{"receive_id": chatID, "msg_type": "interactive", "content": card.MustJSON(), "uuid": digest(deliveryID)[:32]})
 	if err != nil {
 		return "", fmt.Errorf("通知群发送失败：%w；个人身份发消息需同时授权 im:message 和 im:message.send_as_user，并具备目标群发言权限。若无法开通，可改用群机器人 Webhook", err)
 	}

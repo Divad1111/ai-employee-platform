@@ -15,6 +15,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	aiev1 "github.com/ai-employee-platform/gen/go/aie/v1"
 	input "github.com/ai-employee-platform/gen/jobinput"
@@ -59,10 +60,12 @@ type Daemon struct {
 	Proc      *process.Manager
 	Registry  *providers.Registry
 	Monitor   *monitor.Sampler
-	Outbox    *outbox.MemoryStore
+	Outbox    outbox.Store
+	journal   *journal
+	probes    sync.Map
 	Backoff   *reconnect.Backoff
-	Ready     bool
-	Sample    monitor.Sample
+	Ready     atomic.Bool
+	sample    atomic.Pointer[monitor.Sample]
 	eventSeq  atomic.Uint64 // Control Plane 事件严格递增序号（不可为 0）
 	wsID      string
 	Artifacts *artifactlocal.Queue
@@ -147,11 +150,22 @@ func (b *outputBatcher) flushLocked() {
 	}
 	text := b.buffer.String()
 	b.buffer.Reset()
-	payload, _ := json.Marshal(map[string]string{
-		"kind": "agent_delta", "delta_sequence": strconv.FormatUint(b.sequence.Add(1), 10), "text": text,
-	})
-	_ = b.daemon.Outbox.Enqueue(b.daemon.newEvent(b.jobID, b.session, b.employee,
-		aiev1.EventType_EVENT_TYPE_JOB_PROGRESS, string(payload)))
+	for len(text) > 0 {
+		size := min(len(text), 64<<10)
+		for size < len(text) && !utf8.RuneStart(text[size]) && size > 0 {
+			size--
+		}
+		if size == 0 {
+			size = min(len(text), 64<<10)
+		}
+		chunk := text[:size]
+		text = text[size:]
+		payload, _ := json.Marshal(map[string]string{
+			"kind": "agent_delta", "delta_sequence": strconv.FormatUint(b.sequence.Add(1), 10), "text": chunk,
+		})
+		_ = b.daemon.Outbox.Enqueue(b.daemon.newEvent(b.jobID, b.session, b.employee,
+			aiev1.EventType_EVENT_TYPE_JOB_PROGRESS, string(payload)))
+	}
 }
 
 // New 组装 Daemon。
@@ -237,6 +251,9 @@ func (d *Daemon) newEvent(jobID, sessionID, employeeID string, typ aiev1.EventTy
 	if idKey == "" {
 		idKey = "sys"
 	}
+	if d.journal != nil {
+		idKey += fmt.Sprintf("-%d", now.UnixNano())
+	}
 	return &aiev1.Event{
 		EventId:       fmt.Sprintf("ev-%s-%d", idKey, seq),
 		WorkstationId: d.wsID,
@@ -255,12 +272,18 @@ func (d *Daemon) newEvent(jobID, sessionID, employeeID string, typ aiev1.EventTy
 
 // stopRunningJob 先取消任务上下文，再关闭 Agent 进程以确保不会在后台继续执行。
 func (d *Daemon) stopRunningJob(ctx context.Context, jobID string) error {
+	if d.journal != nil {
+		if _, err := d.journal.Exec("INSERT OR IGNORE INTO stops(job) VALUES(?)", jobID); err != nil {
+			fmt.Printf("保存终止状态失败: %v\n", err)
+		}
+	}
 	d.jobCancelMu.Lock()
 	cancel := d.jobCancels[jobID]
 	d.jobCancelMu.Unlock()
-	if cancel != nil {
-		cancel()
+	if cancel == nil {
+		return nil
 	}
+	cancel()
 	stopCtx, stopCancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer stopCancel()
 	if err := d.Runtime.CancelJob(stopCtx, jobID); err != nil && err != runtime.ErrNotFound {
@@ -292,6 +315,21 @@ func (d *Daemon) Run(ctx context.Context) error {
 		d.Opts.SkipConnect = true
 	}
 
+	if !d.Opts.SkipConnect {
+		j, err := openJournal(paths.DataDir(), d.wsID)
+		if err != nil {
+			return fmt.Errorf("打开工作站执行日志失败: %w", err)
+		}
+		d.journal, d.Outbox = j, j
+		defer j.Close()
+		records, err := j.active()
+		if err != nil {
+			return err
+		}
+		for _, r := range records {
+			d.monitorOriginal(ctx, r)
+		}
+	}
 	// Recover
 	d.Recovery.BootRecover()
 
@@ -307,7 +345,7 @@ func (d *Daemon) Run(ctx context.Context) error {
 		go d.maintainControlPlane(ctx)
 	}
 
-	d.Ready = true
+	d.Ready.Store(true)
 	fmt.Printf("aew daemon ready\nIPC=%s\n", d.Opts.Transport.Addr())
 
 	ticker := time.NewTicker(5 * time.Second)
@@ -315,12 +353,20 @@ func (d *Daemon) Run(ctx context.Context) error {
 	for {
 		select {
 		case <-ctx.Done():
-			d.Ready = false
+			d.Ready.Store(false)
 			return nil
 		case <-ticker.C:
-			d.Sample = d.Monitor.Sample()
+			sample := d.Monitor.Sample()
+			d.sample.Store(&sample)
 		}
 	}
+}
+
+func (d *Daemon) currentSample() monitor.Sample {
+	if p := d.sample.Load(); p != nil {
+		return *p
+	}
+	return monitor.Sample{}
 }
 
 func (d *Daemon) maintainControlPlane(ctx context.Context) {
@@ -344,20 +390,23 @@ func (d *Daemon) maintainControlPlane(ctx context.Context) {
 		sess.HeartbeatInterval = 5 * time.Second
 		// 连上控制面（注册/重连）后上报一次运行时模型，不写服务端持久缓存。
 		sess.OnConnected = func() {
+			d.reportExecutions("")
 			go d.reportModels(context.Background())
 		}
-		// 连接成功后刷新 ArtUpload 身份，并冲刷待上传队列
-		d.ArtUpload = &artifactlocal.Uploader{
-			HTTPBase: d.Opts.Config.ControlPlaneHTTPEndpoint,
-			Bundle:   b,
-			Queue:    d.Artifacts,
+		// 使用当前工作站身份，冲刷重启后待上传的制品。
+		if d.ArtUpload == nil {
+			d.ArtUpload = &artifactlocal.Uploader{
+				HTTPBase: d.Opts.Config.ControlPlaneHTTPEndpoint,
+				Bundle:   b,
+				Queue:    d.Artifacts,
+			}
 		}
 		go func() {
 			_, _ = d.ArtUpload.Flush()
 		}()
 		sess.Stats = func() heartbeat.Stats {
 			e, _, s, _ := d.Runtime.Snapshot()
-			sample := d.Sample
+			sample := d.currentSample()
 			if sample.CPUPercent == 0 && sample.MemoryPercent == 0 && d.Monitor != nil {
 				sample = d.Monitor.Sample()
 			}
@@ -415,6 +464,7 @@ func (d *Daemon) handleCommand(ctx context.Context, sess *grpcclient.Session, cm
 			ConversationContext    string       `json:"conversation_context"`
 			ResetSessionContext    bool         `json:"reset_session_context"`
 			InputAttachments       []input.File `json:"input_attachments"`
+			TimeoutSec             int32        `json:"timeout_sec"`
 		}
 		if pJSON := cmd.GetPayloadJson(); pJSON != "" {
 			_ = json.Unmarshal([]byte(pJSON), &payload)
@@ -430,10 +480,16 @@ func (d *Daemon) handleCommand(ctx context.Context, sess *grpcclient.Session, cm
 			if startJob.GetWorkspacePath() != "" {
 				payload.WorkspacePath = startJob.GetWorkspacePath()
 			}
-			// 先落盘技能包，再 StartSession
-			_, _ = skillsync.SyncFromStartJob(startJob)
+
 		}
 
+		if d.journal != nil {
+			var found int
+			err := d.journal.QueryRow("SELECT 1 FROM runs WHERE job=?", jobID).Scan(&found)
+			if err == nil {
+				return nil
+			}
+		}
 		// 确保本地员工视图，驱动引擎来自中心下发的员工配置
 		provider := "cursor"
 		if payload.Provider != "" {
@@ -501,6 +557,30 @@ func (d *Daemon) handleCommand(ctx context.Context, sess *grpcclient.Session, cm
 		if payload.SessionGeneration > 0 {
 			targetSessionID += "-" + strconv.FormatInt(payload.SessionGeneration, 10)
 		}
+		rec := execution{Job: jobID, Employee: empID, Session: targetSessionID, Workspace: filepath.Clean(payload.WorkspacePath), Started: time.Now(), Timeout: payload.TimeoutSec}
+		if payload.WorkspacePath == "" {
+			rec.Workspace = ""
+		}
+		if d.journal != nil {
+			if provider == "codex" {
+				ok, err := d.journal.begin(rec)
+				if err != nil {
+					_ = sess.EnqueueEvent(d.newEvent(jobID, "", empID, aiev1.EventType_EVENT_TYPE_JOB_FAILED, jobFailurePayload(ctx, err, map[string]string{})))
+					return err
+				}
+				if !ok {
+					return nil
+				}
+			} else {
+				var busy int
+				if err := d.journal.QueryRow("SELECT count(*) FROM runs WHERE result IS NULL AND (employee=? OR (workspace<>'' AND workspace=? COLLATE NOCASE))", empID, rec.Workspace).Scan(&busy); err != nil || busy > 0 {
+					return sess.EnqueueEvent(d.newEvent(jobID, "", empID, aiev1.EventType_EVENT_TYPE_JOB_FAILED, `{"error":"工作区或员工尚有待核实的任务"}`))
+				}
+			}
+		}
+		if startJob != nil {
+			_, _ = skillsync.SyncFromStartJob(startJob)
+		}
 		mcpFingerprint := runtime.FingerprintMCPServers(mcpServers)
 		if activeSess != nil && activeSess.Status == runtime.SessBusy {
 			err := runtime.ErrActiveSession
@@ -535,11 +615,21 @@ func (d *Daemon) handleCommand(ctx context.Context, sess *grpcclient.Session, cm
 		_ = sess.EnqueueEvent(d.newEvent(jobID, sessID, empID, aiev1.EventType_EVENT_TYPE_JOB_STARTED,
 			fmt.Sprintf(`{"status":"running","session_id":%q,"provider":%q,"model":%q,"session_generation":%d}`, sessID, provider, payload.Model, payload.SessionGeneration)))
 
+		jobCtx, cancel := runtime.WithJobTimeout(context.Background(), time.Duration(payload.TimeoutSec)*time.Second)
+		d.jobCancelMu.Lock()
+		d.jobCancels[jobID] = cancel
+		d.jobCancelMu.Unlock()
+		if d.journal != nil {
+			var stopped bool
+			if err := d.journal.QueryRow("SELECT EXISTS(SELECT 1 FROM stops WHERE job=?)", jobID).Scan(&stopped); err != nil || stopped {
+				cancel()
+				d.jobCancelMu.Lock()
+				delete(d.jobCancels, jobID)
+				d.jobCancelMu.Unlock()
+				return sess.EnqueueEvent(d.newEvent(jobID, sessID, empID, aiev1.EventType_EVENT_TYPE_JOB_FAILED, `{"error":"启动已取消"}`))
+			}
+		}
 		go func() {
-			jobCtx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
-			d.jobCancelMu.Lock()
-			d.jobCancels[jobID] = cancel
-			d.jobCancelMu.Unlock()
 			defer func() {
 				d.jobCancelMu.Lock()
 				delete(d.jobCancels, jobID)
@@ -550,7 +640,11 @@ func (d *Daemon) handleCommand(ctx context.Context, sess *grpcclient.Session, cm
 			effectivePrompt := promptWithMarkdownDefault(payload.Prompt)
 			files, fileErr := d.ArtUpload.DownloadInputs(jobCtx, jobID, payload.WorkspacePath, payload.InputAttachments)
 			if fileErr != nil {
-				_ = sess.EnqueueEvent(d.newEvent(jobID, sessID, empID, aiev1.EventType_EVENT_TYPE_JOB_FAILED, fmt.Sprintf(`{"error":%q,"session_id":%q}`, fileErr.Error(), sessID)))
+				pl := jobFailurePayload(jobCtx, fileErr, map[string]string{"session_id": sessID})
+				if d.Runtime.SessionReady(sessID) {
+					_ = sess.EnqueueEvent(d.newEvent(jobID, sessID, empID, aiev1.EventType_EVENT_TYPE_SESSION_READY, `{"status":"READY"}`))
+				}
+				_ = sess.EnqueueEvent(d.newEvent(jobID, sessID, empID, aiev1.EventType_EVENT_TYPE_JOB_FAILED, pl))
 				return
 			}
 			effectivePrompt = acp.PromptWithFiles(effectivePrompt, files)
@@ -558,6 +652,24 @@ func (d *Daemon) handleCommand(ctx context.Context, sess *grpcclient.Session, cm
 			if restoreContext && !payload.ResetSessionContext && payload.ConversationContext != "" {
 				effectivePrompt = "【此前同一会话的消息，仅用于理解背景；不要重复执行历史任务】\n" + payload.ConversationContext +
 					"\n【本轮用户任务】\n" + effectivePrompt
+			}
+			var hook *codex.Recovery
+			if d.journal != nil && provider == "codex" {
+				probe := make(chan struct{}, 1)
+				d.probes.Store(jobID, probe)
+				defer d.probes.Delete(jobID)
+				hook = &codex.Recovery{
+					Probe:        probe,
+					Progress:     func() { d.recoveryEvent(rec, "native_progress", "已确认原 Codex 回合仍在执行") },
+					Save:         func(run codex.NativeRun) error { rec.Native = run; return d.journal.save(rec) },
+					Disconnected: func(reason string) { d.recoveryEvent(rec, "agent_disconnected", reason) },
+				}
+				jobCtx = codex.WithRecovery(jobCtx, hook)
+				jobCtx = runtime.WithProgressObserver(jobCtx, func(at time.Time) {
+					if _, err := d.journal.Exec("UPDATE runs SET last=? WHERE job=? AND result IS NULL", at.Unix(), jobID); err != nil {
+						fmt.Printf("更新执行进度失败 job=%s: %v\n", jobID, err)
+					}
+				})
 			}
 			localJob, reply, rerr := d.Runtime.RunJobWithEvents(jobCtx, jobID, empID, sessID,
 				effectivePrompt, output.Add, output.AddActivity)
@@ -597,11 +709,16 @@ func (d *Daemon) handleCommand(ctx context.Context, sess *grpcclient.Session, cm
 					}
 				}
 			}
+			if hook != nil && hook.Result != nil {
+				addRecovered(usage, rec, hook.Result)
+				_ = sess.EnqueueEvent(d.newEvent(jobID, sessID, empID, aiev1.EventType_EVENT_TYPE_SESSION_STOPPED, `{"status":"STOPPED"}`))
+			}
 			if rerr != nil {
-				msg := rerr.Error()
-				usage["error"] = msg
-				pl, _ := json.Marshal(usage)
-				_ = sess.EnqueueEvent(d.newEvent(jobID, sessID, empID, aiev1.EventType_EVENT_TYPE_JOB_FAILED, string(pl)))
+				pl := jobFailurePayload(jobCtx, rerr, usage)
+				if localJob != nil && localJob.Status == runtime.JobTimedOut && (hook == nil || hook.Result == nil) {
+					_ = sess.EnqueueEvent(d.newEvent(jobID, sessID, empID, aiev1.EventType_EVENT_TYPE_SESSION_STOPPED, `{"status":"STOPPED"}`))
+				}
+				_ = sess.EnqueueEvent(d.newEvent(jobID, sessID, empID, aiev1.EventType_EVENT_TYPE_JOB_FAILED, pl))
 				if reply != "" {
 					d.stageJobArtifact(jobID, "result-partial.md", "md", []byte(reply))
 				}
@@ -619,9 +736,10 @@ func (d *Daemon) handleCommand(ctx context.Context, sess *grpcclient.Session, cm
 				reply = "任务已完成，但没有文本回复。\n"
 			}
 			d.stageJobArtifact(jobID, "result.md", "md", []byte(reply))
-			// Job 结束后会话回到 READY（可复用）
-			_ = sess.EnqueueEvent(d.newEvent(jobID, sessID, empID, aiev1.EventType_EVENT_TYPE_SESSION_READY,
-				`{"status":"READY"}`))
+			// 断线后从原生记录恢复的会话已关闭，不能再次标记 READY。
+			if d.Runtime.SessionReady(sessID) {
+				_ = sess.EnqueueEvent(d.newEvent(jobID, sessID, empID, aiev1.EventType_EVENT_TYPE_SESSION_READY, `{"status":"READY"}`))
+			}
 		}()
 		return nil
 
@@ -645,6 +763,9 @@ func (d *Daemon) handleCommand(ctx context.Context, sess *grpcclient.Session, cm
 		}
 		if pJSON := cmd.GetPayloadJson(); pJSON != "" {
 			_ = json.Unmarshal([]byte(pJSON), &p)
+		}
+		if p.Op == "recover_job" && cmd.GetJobId() != "" {
+			d.reportExecutions(cmd.GetJobId())
 		}
 		if p.Op == "refresh_models" {
 			go d.reportModels(context.Background())
@@ -672,6 +793,17 @@ func (d *Daemon) handleCommand(ctx context.Context, sess *grpcclient.Session, cm
 		return nil
 	}
 	return nil
+}
+
+// 沿用 JOB_FAILED 事件以兼容旧服务端，新服务端根据 timeout_kind 区分超时。
+func jobFailurePayload(ctx context.Context, err error, fields map[string]string) string {
+	if timeout, ok := context.Cause(ctx).(*runtime.JobTimeout); ok {
+		fields["timeout_kind"] = timeout.Kind
+		err = timeout
+	}
+	fields["error"] = err.Error()
+	payload, _ := json.Marshal(fields)
+	return string(payload)
 }
 
 func (d *Daemon) setActiveSession(sess *grpcclient.Session) {
@@ -748,7 +880,7 @@ func (d *Daemon) handleAgentInquiry(ctx context.Context, jobID, empID string, in
 func (d *Daemon) handleIPC(ctx context.Context, req ipc.Request) ipc.Response {
 	switch req.Method {
 	case "ping":
-		return okResult(map[string]any{"pong": true, "ready": d.Ready})
+		return okResult(map[string]any{"pong": true, "ready": d.Ready.Load()})
 	case "status":
 		e, w, s, j := d.Runtime.Snapshot()
 		lastHeartbeatAck := ""
@@ -759,16 +891,16 @@ func (d *Daemon) handleIPC(ctx context.Context, req ipc.Request) ipc.Response {
 		}
 		return okResult(map[string]any{
 			"last_heartbeat_ack": lastHeartbeatAck,
-			"ready":              d.Ready,
+			"ready":              d.Ready.Load(),
 			"version":            config.Version,
 			"employees":          e,
 			"workspaces":         w,
 			"sessions":           s,
 			"jobs":               j,
 			"reconnect":          d.Backoff.State(),
-			"cpu_percent":        d.Sample.CPUPercent,
-			"mem_percent":        d.Sample.MemoryPercent,
-			"disk_percent":       d.Sample.DiskPercent,
+			"cpu_percent":        d.currentSample().CPUPercent,
+			"mem_percent":        d.currentSample().MemoryPercent,
+			"disk_percent":       d.currentSample().DiskPercent,
 			"providers":          d.Registry.List(),
 		})
 	case "doctor":
@@ -940,7 +1072,7 @@ func (d *Daemon) doctor() ipc.Response {
 			add("provider."+name, "WARN", "未检测到本机安装（可用 Fake ACP）")
 		}
 	}
-	if d.Ready {
+	if d.Ready.Load() {
 		add("daemon", "OK", "ready")
 	} else {
 		add("daemon", "FAIL", "not ready")
@@ -1064,7 +1196,7 @@ func (d *Daemon) collectAndSendModels(ctx context.Context) {
 		return
 	}
 	e, _, s, _ := d.Runtime.Snapshot()
-	sample := d.Sample
+	sample := d.currentSample()
 	if sample.CPUPercent == 0 && sample.MemoryPercent == 0 && d.Monitor != nil {
 		sample = d.Monitor.Sample()
 	}

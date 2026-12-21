@@ -50,6 +50,7 @@ var transitions = map[string]map[string]bool{
 		StatusStarting: true, StatusCancelled: true, StatusFailed: true,
 	},
 	StatusStarting: {
+		StatusUnknown: true, StatusBlocked: true,
 		StatusRunning: true, StatusSuccess: true, StatusFailed: true, StatusCancelled: true, StatusTimeout: true,
 	},
 	StatusRunning: {
@@ -57,13 +58,15 @@ var transitions = map[string]map[string]bool{
 		StatusBlocked: true, StatusWaitingApproval: true, StatusUnknown: true,
 	},
 	StatusBlocked: {
-		StatusRunning: true, StatusCancelled: true, StatusFailed: true,
+		StatusRunning: true, StatusCancelled: true, StatusFailed: true, StatusTimeout: true,
 	},
 	StatusWaitingApproval: {
-		StatusRunning: true, StatusCancelled: true, StatusFailed: true,
+		StatusUnknown: true, StatusBlocked: true, StatusSuccess: true,
+		StatusRunning: true, StatusCancelled: true, StatusFailed: true, StatusTimeout: true,
 	},
 	StatusUnknown: {
-		StatusRunning: true, StatusSuccess: true, StatusFailed: true, StatusCancelled: true,
+		StatusBlocked: true,
+		StatusRunning: true, StatusSuccess: true, StatusFailed: true, StatusCancelled: true, StatusTimeout: true,
 	},
 }
 
@@ -95,6 +98,12 @@ var (
 	ErrIdempotencyConflict = errors.New("idempotency_key 冲突且内容不同")
 )
 
+// Terminal distinguishes an interrupted, resumable BLOCKED job from a
+// verified final incomplete result, for which no execution is still running.
+func (j *Job) Terminal() bool {
+	return terminal[j.Status] || j.Status == StatusBlocked && !j.CompletedAt.IsZero()
+}
+
 // Job 领域对象。
 type Job struct {
 	ID                    string          `json:"id"`
@@ -108,6 +117,7 @@ type Job struct {
 	CreatedBy             string          `json:"created_by"`
 	Status                string          `json:"status"`
 	Result                string          `json:"result"`
+	Recovered             bool            `json:"-"`
 	InputTokens           int64           `json:"input_tokens"`
 	OutputTokens          int64           `json:"output_tokens"`
 	CachedInputTokens     int64           `json:"cached_input_tokens"`
@@ -184,8 +194,19 @@ func NewService(store Store, audit Auditor, bus Bus) *Service {
 	return &Service{store: store, audit: audit, bus: bus}
 }
 
+// ValidateTimeoutSec 0 表示不限制总时长；存储和工作站按有符号 32 位秒数传递。
+func ValidateTimeoutSec(seconds int) error {
+	if seconds < 0 || seconds > 1<<31-1 {
+		return fmt.Errorf("%w: 最长执行时间必须为 0 到 2147483647 之间的整数秒", ErrInvalidInput)
+	}
+	return nil
+}
+
 // Create 幂等创建：相同 idempotency_key 返回已有 Job。
 func (s *Service) Create(ctx context.Context, in CreateInput, actorID, ip string) (*Job, bool, error) {
+	if err := ValidateTimeoutSec(in.TimeoutSec); err != nil {
+		return nil, false, err
+	}
 	if err := jobinput.Validate(in.InputAttachments); err != nil {
 		return nil, false, err
 	}
@@ -250,7 +271,7 @@ func (s *Service) TransitionFrom(ctx context.Context, id, expected, to, actorID,
 	if err != nil || j == nil {
 		return nil, ErrNotFound
 	}
-	if terminal[j.Status] {
+	if j.Terminal() {
 		return nil, fmt.Errorf("%w: 已终态 %s", ErrInvalidTransition, j.Status)
 	}
 	if expected != "" && j.Status != expected {
@@ -266,8 +287,21 @@ func (s *Service) TransitionFrom(ctx context.Context, id, expected, to, actorID,
 	if (to == StatusStarting || to == StatusRunning) && j.StartedAt.IsZero() {
 		j.StartedAt = now
 	}
-	if terminal[to] {
+	final := terminal[to] || to == StatusBlocked && actorID == "workstation" && payload["outcome"] == "BLOCKED"
+	if final {
 		j.CompletedAt = now
+		if actorID == "workstation" {
+			if reply := payload["reply"]; reply != "" {
+				j.Result = reply
+			}
+			if from == StatusUnknown && payload["reply"] != "" && payload["completed_at"] != "" {
+				payload["recovered"] = "true"
+			}
+			j.Recovered = payload["recovered"] == "true"
+			if at, err := time.Parse(time.RFC3339Nano, payload["completed_at"]); err == nil && !at.Before(j.StartedAt) && !at.After(now.Add(time.Minute)) {
+				j.CompletedAt = at
+			}
+		}
 	}
 	if err := s.store.Save(ctx, j); err != nil {
 		return nil, err
@@ -293,9 +327,9 @@ func (s *Service) TransitionFrom(ctx context.Context, id, expected, to, actorID,
 		"employee_id": j.EmployeeID,
 		"source":      j.Source,
 	})
-	if terminal[to] {
+	if final {
 		auditResult := "success"
-		if to == StatusFailed || to == StatusTimeout || to == StatusUnknown {
+		if to == StatusFailed || to == StatusTimeout || to == StatusBlocked || to == StatusUnknown {
 			auditResult = "failed"
 		}
 		execActorType := "USER"
@@ -510,7 +544,7 @@ func (s *Service) ReportSchedulingBlock(ctx context.Context, jobID, reason strin
 	if err != nil {
 		return err
 	}
-	if terminal[j.Status] || reason == "" {
+	if j.Terminal() || reason == "" {
 		return nil
 	}
 	events, err := s.store.ListEvents(ctx, jobID)
@@ -537,7 +571,7 @@ func (s *Service) ActiveCount(ctx context.Context) (int, error) {
 	}
 	n := 0
 	for _, j := range list {
-		if !terminal[j.Status] {
+		if !j.Terminal() {
 			n++
 		}
 	}

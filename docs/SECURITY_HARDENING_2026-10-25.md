@@ -44,7 +44,7 @@
    ```sh
    docker build -f deploy/Dockerfile.server -t aie-control-plane:security-20261025 .
    docker build -f deploy/Dockerfile.admin -t aie-admin:security-20261025 .
-   sh deploy/generate-env.sh --domain employee.example.com \
+   sh deploy/generate-env.sh --domain employee.example.com --allow-mutable-tags \
      --server-image aie-control-plane:security-20261025 \
      --admin-image aie-admin:security-20261025
    ```

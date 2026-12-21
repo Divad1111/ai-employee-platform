@@ -28,6 +28,8 @@ const { csp } = require('./browserSecurity.cjs')
       }
       const json = body => route.fulfill({ json: body })
       if (p === '/api/auth/me') return json({ username: 'test', roles: ['SUPER_ADMIN'], permissions: [{ name: '*', scope: 'ALL' }] })
+      if (p === '/api/workflow-mcp/workflows') return json({ items: [{ id: 'triage', name: 'Bug 分析', description: '分析问题并生成报告。'.repeat(24) }] })
+      if (p === '/api/workflow-mcp/skills') return json({ items: [{ id: 'report', name: '生成报告' }] })
       if (p === '/api/workflow-mcp/knowledge') return json({ items: [doc, other] })
       if (p === '/api/workflow-mcp/search' && url.searchParams.get('q') === 'Bug') {
         return json({ workflows: [{ id: 'triage', name: 'Bug 分析' }], knowledge: [doc] })
@@ -35,7 +37,15 @@ const { csp } = require('./browserSecurity.cjs')
       return json({ items: [] })
     })
     await page.goto(origin + '/mcp-servers/workflow-mcp')
-    await page.locator('.tab-nav button').filter({ hasText: '知识库' }).click()
+    for (const tab of ['工作流', '技能包', '知识库']) {
+      await page.locator('.tab-nav button').filter({ hasText: tab }).click()
+      await page.locator('.wf-table tbody .table-actions').first().waitFor()
+      const gaps = await page.locator('.wf-table').evaluate(table => {
+        const right = table.getBoundingClientRect().right
+        return Array.from(table.rows, row => right - row.lastElementChild.getBoundingClientRect().right)
+      })
+      assert.ok(gaps.every(gap => Math.abs(gap) < 1), `${tab}操作列未对齐表格右侧，偏差 ${gaps} px`)
+    }
     const keyword = page.getByLabel('筛选知识文档')
     const ns = page.getByLabel('知识库命名空间')
     const rows = page.locator('.wf-table tbody tr')

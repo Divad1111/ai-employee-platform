@@ -12,6 +12,7 @@ export type Automation = {
   prompt: string
   timezone: string
   notify_chat_id: string
+  timeout_sec: number
   trigger_config: Record<string, unknown>
   last_fired_at?: string
   created_by?: string

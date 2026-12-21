@@ -41,7 +41,11 @@ func TestBuiltinDispatchUsesSeparateServiceTokens(t *testing.T) {
 	for i, spec := range first.McpServers {
 		raw := strings.TrimPrefix(spec.Headers["Authorization"], "Bearer ")
 		token, err := tokens.Validate(ctx, raw)
-		if err != nil || token.Service != spec.Name || token.SubjectID != e.ID || token.Scope != mcpauth.ScopeRead {
+		scope := mcpauth.ScopeRead
+		if spec.Name == mcpauth.Workflow {
+			scope = mcpauth.ScopeEmployeeWorkflow
+		}
+		if err != nil || token.Service != spec.Name || token.SubjectID != e.ID || token.Scope != scope {
 			t.Fatalf("wrong service token: %v %v", token, err)
 		}
 		if second.McpServers[i].Headers["Authorization"] != spec.Headers["Authorization"] {

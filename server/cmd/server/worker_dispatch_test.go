@@ -18,6 +18,26 @@ import (
 	"github.com/ai-employee-platform/server/internal/workstation"
 )
 
+func TestJobTimeoutWhileWaitingOrDisconnected(t *testing.T) {
+	ctx := context.Background()
+	store := job.NewMemoryStore()
+	jobs := job.NewService(store, audit.NewMemory(), nil)
+	for _, state := range []string{job.StatusRunning, job.StatusWaitingApproval, job.StatusUnknown, job.StatusBlocked} {
+		if err := store.Save(ctx, &job.Job{ID: state, Status: state}); err != nil {
+			t.Fatal(err)
+		}
+		payload := map[string]string{"timeout_kind": "total", "error": "达到最长执行时间"}
+		j, err := jobs.Transition(ctx, state, jobFailureStatus(payload), "workstation", "", payload)
+		if err != nil || j.Status != job.StatusTimeout || j.CompletedAt.IsZero() {
+			t.Fatalf("%s: %+v, %v", state, j, err)
+		}
+	}
+	if jobFailureStatus(map[string]string{"timeout_kind": "idle"}) != job.StatusTimeout ||
+		jobFailureStatus(map[string]string{"error": "context deadline exceeded"}) != job.StatusFailed {
+		t.Fatal("idle and provider timeouts must be distinguished")
+	}
+}
+
 func TestProgressRecoversMissedStartBeforeTimeout(t *testing.T) {
 	for _, kind := range []string{"agent_activity", "agent_delta"} {
 		t.Run(kind, func(t *testing.T) {

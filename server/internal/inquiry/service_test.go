@@ -132,6 +132,9 @@ func TestHandleInquiryEventAndCardAction(t *testing.T) {
 		t.Fatalf("预期向飞书发送请示卡片，但没有发出")
 	}
 	sentCard := memSender.Sent[0]
+	if !strings.Contains(sentCard.Content, "小智(EMP-1) · 操作确认") {
+		t.Fatal(sentCard.Content)
+	}
 	if sentCard.ChatID != "oc_test_chat" {
 		t.Errorf("卡片接收 chatID 错误，期望 oc_test_chat，实际 %s", sentCard.ChatID)
 	}

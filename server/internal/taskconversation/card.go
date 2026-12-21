@@ -16,12 +16,15 @@ func BuildCard(c *Conversation, messages []Message, activities []Activity) *feis
 
 func buildCardAt(c *Conversation, messages []Message, activities []Activity, now time.Time) *feishu.Card {
 	status, color := statusDisplay(c.Status)
+	if c.Recovered {
+		status += " · 已恢复执行结果"
+	}
 	if (c.Status == job.StatusCreated || c.Status == job.StatusQueued) && c.StatusReason != "" {
 		status, color = "调度受阻，等待重试", "orange"
 	}
 	title := "AI 员工任务"
-	if c.EmployeeName != "" {
-		title = c.EmployeeName + " · 任务"
+	if employee := feishu.FormatEmployee(c.EmployeeName, c.EmployeeID); employee != "" {
+		title = employee + " · 任务"
 	}
 	subtitle := strings.Trim(strings.Join([]string{c.Provider, c.Model}, "  ·  "), " ·")
 	card := feishu.NewCard(title, feishu.CardTemplate(color), status, subtitle)
@@ -29,6 +32,9 @@ func buildCardAt(c *Conversation, messages []Message, activities []Activity, now
 		label := "等待原因"
 		if isTerminal(c.Status) {
 			label = "失败原因"
+		}
+		if c.Status == job.StatusTimeout {
+			label = "超时原因"
 		}
 		card.Add(feishu.Markdown("**" + label + "**\n" + feishu.LimitCardText(c.StatusReason, 3200)))
 	}
@@ -114,7 +120,7 @@ func pendingReply(status string) string {
 	case job.StatusTimeout:
 		return "任务执行超时，未返回完整回复。"
 	case job.StatusBlocked:
-		return "任务执行受阻，等待恢复。"
+		return "本次执行已结束，部分工作未完成。"
 	case job.StatusWaitingApproval:
 		return "等待确认后继续执行。"
 	case job.StatusUnknown:
@@ -143,9 +149,9 @@ func statusDisplay(status string) (string, string) {
 	case "WAITING_APPROVAL":
 		return "等待确认", "orange"
 	case "BLOCKED":
-		return "执行受阻", "orange"
+		return "任务受阻", "orange"
 	case "UNKNOWN":
-		return "工作站连接中断，待确认", "orange"
+		return "执行状态确认中", "orange"
 	default:
 		return status, "blue"
 	}

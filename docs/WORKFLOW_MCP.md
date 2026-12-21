@@ -1,14 +1,28 @@
 # 工作流MCP
 
-Control Plane 内嵌的「工作流 / 技能包 / 知识库」管理子系统，参考 `PersonalWorkMCP`（只读）用 Go 重写，并以「**工作流单点授权**」权限模型整合进 AI 员工平台。
+Control Plane 内嵌的「工作流 / 技能包 / 知识库」管理子系统，参考 `PersonalWorkMCP`（只读）用 Go 重写，按工作流控制读取范围，按员工和文档单独授予写入权限。
 
 ## 权限模型
 
 1. **Admin RBAC**：`workflow.read` / `workflow.write` / `workflow.delete` / `workflow.grant`
-2. **员工授权**：仅 `employee_workflows` 表；技能与知识通过工作流的 `skills` / `knowledge` 引用闭包自动放行（`knowledge` 支持 `*` 通配）
+2. **员工授权**：`employee_workflows` 中的工作流通过 `skills` / `knowledge` 引用控制读取范围（`knowledge` 支持 `*` 通配）。写入还需要 `employee_knowledge_writes` 中的逐文档授权。
 3. **MCP 双鉴权**
-   - `aiemcp_` 前缀 Token：`EMPLOYEE/READ`（Scope 过滤只读）或 `USER/ADMIN`
+   - `aiemcp_` 前缀 Token：手动签发的 `EMPLOYEE/READ` 保持只读。调度器签发的 `EMPLOYEE/EMPLOYEE_WORKFLOW` 支持逐文档检查。
    - Admin 会话 Bearer：写操作需 `workflow.write`
+
+## 授予数字员工知识库写入权限
+
+1. 管理员需要对目标员工有 `workflow.grant` 权限，并拥有全局 `workflow.write` 权限。
+2. 打开「数字员工 → 员工详情 → 知识库授权」，勾选工作流已允许读取的目标文档，点击「保存授权」。取消勾选并保存即可撤权。工作流可读取整个目录时也必须逐篇授权。
+3. 员工任务通过内置工作流 MCP 读取 `get_knowledge` 返回的最新版本，用原始 `path`、完整 Markdown `content` 和 `expected_version` 调用 `upsert_knowledge`。版本不符时，重新读取并合并变更。员工不能新建、改名或删除文档。MCP 绑定的工具限制仍然生效。
+4. 每次写入都重新校验当前读取范围和写入授权。部署前签发的只读凭证需要重新调度才能使用新权限。
+5. 在「授权记录」查看授权、撤权与文档变更。授予和撤销权限不会生成文档版本，点击「查看授权」可定位当前文档。恢复历史版本会把原正文与元数据写为新版本，保留后续追溯记录。
+
+### 工作流或技能变更后
+
+授权列表显示员工所有已授权工作流的 `knowledge` 声明覆盖的可读文档，按文档 ID、路径或目录前缀匹配。它不能证明某次任务实际读取了文档。修改技能正文、技能包里的链接或工作流步骤说明不会改变权限。若技能需要新文档，请在工作流的 `knowledge` 中显式声明。
+
+每次打开授权页、保存授权和发起 MCP 请求时，服务端都会重新计算范围。已打开的页面需要刷新才能看到其他人刚保存的变更。新文档默认只读。当所有已授权工作流都不再覆盖某篇文档，写入会立即被拒绝。原有勾选仍会保留，若以后恢复相同文档的读取范围，原有写入授权也会重新生效。要永久撤权，请取消勾选并保存。
 
 ## 存储
 
@@ -16,6 +30,7 @@ PostgreSQL 为权威（migration `000009_workflow_mcp.sql`）：
 
 - `workflows` / `skill_packages` / `skill_package_files` / `knowledge_docs` / `knowledge_chunks`
 - `employee_workflows` / `mcp_tokens`
+- `employee_knowledge_writes` / `employee_knowledge_events`（迁移 `000048_employee_knowledge_write.sql`，初始无写入授权）
 - 知识检索：自定义 CJK bigram + ASCII 分词 → `to_tsvector('simple', ...)`（不依赖 zhparser）
 
 无 DB 时回退内存 Store。

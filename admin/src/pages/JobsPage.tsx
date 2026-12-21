@@ -5,6 +5,7 @@ import { FormEvent, useEffect, useMemo, useState } from 'react'
 import { Link, useParams, useSearchParams } from 'react-router-dom'
 import { apiGet, apiPost } from '../api/client'
 import { StatusBadge } from '../components/StatusBadge'
+import { formatJobLimit, JobTimeoutField } from '../components/JobTimeoutField'
 import { IconJobs, IconPlus, IconRefresh } from '../components/Icons'
 import { EntityName } from '../components/EntityName'
 import { PageFeatureGuide } from '../components/PageFeatureGuide'
@@ -19,6 +20,7 @@ type Job = {
   workspace_id?: string
   session_id?: string
   status: string
+  completed_at?: string
   prompt: string
   result?: string
   input_tokens?: number
@@ -190,12 +192,16 @@ function isTerminal(status: string) {
   return ['SUCCESS', 'FAILED', 'CANCELLED', 'TIMEOUT'].includes(status)
 }
 
-function isActiveStatus(status: string) {
-  return !isTerminal(status)
+function jobEnded(job: Job) {
+  return isTerminal(job.status) || (job.status === 'BLOCKED' && !!job.completed_at && !job.completed_at.startsWith('0001'))
+}
+
+function isActiveStatus(job: Job) {
+  return !jobEnded(job)
 }
 
 function isErrorStatus(status: string) {
-  return ['FAILED', 'TIMEOUT', 'UNKNOWN'].includes(status)
+  return ['FAILED', 'TIMEOUT', 'BLOCKED'].includes(status)
 }
 
 export function JobsPage() {
@@ -210,6 +216,7 @@ export function JobsPage() {
   const [employeeId, setEmployeeId] = useState('')
   const [workspaceId, setWorkspaceId] = useState('')
   const [prompt, setPrompt] = useState('')
+  const [timeoutSec, setTimeoutSec] = useState('')
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(false)
   const [cancelId, setCancelId] = useState<string | null>(null)
@@ -249,7 +256,7 @@ export function JobsPage() {
   )
 
   const filteredItems = useMemo(() => {
-    if (filter === 'active') return items.filter((j) => isActiveStatus(j.status))
+    if (filter === 'active') return items.filter((j) => isActiveStatus(j))
     if (filter === 'errors') return items.filter((j) => isErrorStatus(j.status))
     return items
   }, [items, filter])
@@ -306,10 +313,11 @@ export function JobsPage() {
         workspace_id: workspaceId || undefined,
         prompt,
         idempotency_key: `admin-${Date.now()}`,
-        timeout_sec: 600,
+        timeout_sec: Number(timeoutSec),
         source: 'web',
       })
       setPrompt('')
+      setTimeoutSec('')
       await load()
     } catch (err) {
       setError(err instanceof Error ? err.message : '创建任务失败')
@@ -329,7 +337,7 @@ export function JobsPage() {
         employee_id: job.employee_id,
         workspace_id: job.workspace_id || undefined,
         prompt: job.prompt,
-        timeout_sec: job.timeout_sec || 600,
+        timeout_sec: job.timeout_sec ?? 0,
         idempotency_key: `rerun-${job.id}-${Date.now()}`,
         source: job.source || 'web',
       })
@@ -399,7 +407,7 @@ export function JobsPage() {
         <div className="panel-header">
           <div>
             <h2>手动派发新任务</h2>
-            <p>选择已有数字员工；工作区请从已登记列表选择，路径请先在项目工作区登记</p>
+            <p>默认不限总时长。连续 30 分钟无进展会超时，等待确认期间暂停无进展计时。</p>
           </div>
         </div>
         <form className="inline-form" onSubmit={onCreate}>
@@ -426,6 +434,7 @@ export function JobsPage() {
             style={{ flex: 1, minWidth: '280px' }}
             required
           />
+          <JobTimeoutField value={timeoutSec} onChange={setTimeoutSec} compact />
           <button type="submit">
             <IconPlus size={15} />
             <span>发布任务</span>
@@ -479,7 +488,7 @@ export function JobsPage() {
                 <th>任务来源</th>
                 <th>当前流转状态</th>
                 <th>Token（输入 / 输出）</th>
-                <th>超时设置</th>
+                <th>最长执行时间</th>
                 <th>操作</th>
               </tr>
             </thead>
@@ -505,13 +514,13 @@ export function JobsPage() {
                     <JobSourceBadge source={j.source} />
                   </td>
                   <td>
-                    <StatusBadge status={j.status} />
+                    <StatusBadge status={j.status === 'UNKNOWN' ? 'JOB_UNKNOWN' : j.status} />
                   </td>
                   <td style={{ fontSize: '0.82rem' }}>
                     {formatJobTokens(j)}
                   </td>
                   <td style={{ fontSize: '0.82rem', color: 'var(--text-muted)' }}>
-                    {j.timeout_sec} 秒
+                    {formatJobLimit(j.timeout_sec)}
                   </td>
                   <td>
                     <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
@@ -528,7 +537,7 @@ export function JobsPage() {
                       <Link to={`/jobs/${j.id}`} className="btn-ghost btn-sm" style={{ display: 'inline-flex' }}>
                         时间线详情 →
                       </Link>
-                      {!isTerminal(j.status) && canCancel ? (
+                      {!jobEnded(j) && canCancel ? (
                         <button
                           type="button"
                           className="btn-danger btn-sm"
@@ -601,6 +610,23 @@ type TokenUsageView = {
 }
 
 export function JobDetailPage() {
+  const { can } = usePerm()
+  const [checking, setChecking] = useState(false)
+  const [checkNote, setCheckNote] = useState('')
+
+  async function checkOriginal() {
+    if (!id || checking) return
+    setChecking(true)
+    try {
+      await apiPost(`/jobs/${id}/recover`, {})
+      setCheckNote('已请求原工作站核实结果。核实进度会显示在时间线上，不会重新执行任务。')
+    } catch (err) {
+      setCheckNote(err instanceof Error ? err.message : '请求核实失败')
+    } finally {
+      setChecking(false)
+    }
+  }
+
   const { id } = useParams()
   const [job, setJob] = useState<Job | null>(null)
   const [empName, setEmpName] = useState('')
@@ -653,7 +679,7 @@ export function JobDetailPage() {
             .then((e) => { if (!cancelled) setEmpName(e.name) })
             .catch(() => undefined)
         }
-        if (isTerminal(jb.status)) window.clearInterval(timer)
+        if (jobEnded(jb)) window.clearInterval(timer)
       } catch (e) {
         if (!cancelled) setError(e instanceof Error ? e.message : '刷新任务失败')
       } finally {
@@ -690,8 +716,13 @@ export function JobDetailPage() {
           </div>
           <h1 style={{ marginTop: '0.4rem', display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
             <span>任务详情</span>
-            <StatusBadge status={job.status} />
-            {!isTerminal(job.status) && (
+            <StatusBadge status={job.status === 'UNKNOWN' ? 'JOB_UNKNOWN' : job.status} />
+            {can('job.cancel') && ['UNKNOWN', 'RUNNING'].includes(job.status) && (
+              <button className="btn-ghost btn-sm" type="button" disabled={checking} onClick={checkOriginal}>
+                {checking ? '正在请求…' : '核实并补传结果'}
+              </button>
+            )}
+            {!jobEnded(job) && can('job.cancel') && (
               <button
                 type="button"
                 className="btn-danger btn-sm"
@@ -702,6 +733,7 @@ export function JobDetailPage() {
               </button>
             )}
           </h1>
+          {checkNote && !jobEnded(job) && <p role="status">{checkNote}</p>}
           <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginTop: '0.35rem', fontSize: '0.88rem' }}>
             <span>指派员工:</span>
             <EntityName
@@ -710,7 +742,7 @@ export function JobDetailPage() {
               to={`/employees/${job.employee_id}`}
             />
             <span style={{ color: 'var(--text-muted)', margin: '0 0.3rem' }}>·</span>
-            <span style={{ color: 'var(--text-muted)' }}>超时限制: {job.timeout_sec} 秒</span>
+            <span style={{ color: 'var(--text-muted)' }}>{formatJobLimit(job.timeout_sec)} · 连续 30 分钟无进展超时</span>
             <span style={{ color: 'var(--text-muted)', margin: '0 0.3rem' }}>·</span>
             <span style={{ color: 'var(--text-muted)' }}>{formatJobTokens(job)}</span>
             <span style={{ color: 'var(--text-muted)', margin: '0 0.3rem' }}>·</span>
@@ -789,7 +821,7 @@ export function JobDetailPage() {
           </div>
         ) : (
           <div className="empty-tip" style={{ marginTop: '0.5rem' }}>
-            {isTerminal(job.status) ? '任务已结束，但未收到 Agent 文本回复' : '等待 Agent 执行并返回结果…'}
+            {jobEnded(job) ? '任务已结束，但未收到 Agent 文本回复' : '等待 Agent 执行并返回结果…'}
           </div>
         )}
         {job.session_id ? (

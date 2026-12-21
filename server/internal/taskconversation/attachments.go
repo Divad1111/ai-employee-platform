@@ -38,7 +38,10 @@ func (s *Service) RecentAttachmentJobs(ctx context.Context, chatID, ownerOpenID 
 		if len(j.InputAttachments) == 0 {
 			continue
 		}
-		out = append(out, feishu.AttachmentJob{JobID: j.ID, EmployeeName: c.EmployeeName, Files: append([]input.File(nil), j.InputAttachments...)})
+		out = append(out, feishu.AttachmentJob{
+			JobID: j.ID, EmployeeID: c.EmployeeID, EmployeeName: c.EmployeeName,
+			Files: append([]input.File(nil), j.InputAttachments...),
+		})
 		if len(out) == limit {
 			break
 		}

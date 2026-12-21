@@ -8,10 +8,19 @@ import (
 	"os"
 
 	"github.com/ai-employee-platform/workstation/internal/app"
+	"github.com/ai-employee-platform/workstation/internal/providers/codex"
 )
 
 // main 解析子命令并交给 app 层执行（若作为 Windows 服务启动则进入 SCM Dispatcher）。
 func main() {
+	if len(os.Args) == 3 && os.Args[1] == "internal-codex-relay" {
+		if err := codex.RunRelay(os.Args[2]); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
+	codex.RelayExecutable, _ = os.Executable()
 	if handled, err := checkWindowsService(); handled {
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "Windows 服务错误: %v\n", err)

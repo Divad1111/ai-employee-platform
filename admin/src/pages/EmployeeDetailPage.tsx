@@ -3,7 +3,7 @@
  */
 import { usePerm } from '../stores/permissions'
 import { FormEvent, useEffect, useMemo, useRef, useState } from 'react'
-import { Link, useNavigate, useParams } from 'react-router-dom'
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { apiDelete, apiGet, apiPatch, apiPost } from '../api/client'
 import {
   grantEmployeeWorkflow,
@@ -25,7 +25,8 @@ import {
 } from '../api/mcp'
 import { StatusBadge } from '../components/StatusBadge'
 import { EntityName } from '../components/EntityName'
-import { IconAlertTriangle } from '../components/Icons'
+import { EmployeeKnowledgeAccess, EmployeeIdentity } from './EmployeeKnowledgeAccess'
+import { IconAlertTriangle, IconClock } from '../components/Icons'
 import { SearchableSelect } from '../components/SearchableSelect'
 import { EmployeeFeishuBinding, type FeishuBinding } from './EmployeeFeishuBinding'
 import { AlertDialog } from '../components/AlertDialog'
@@ -84,6 +85,7 @@ export function EmployeeDetailPage() {
   const { can, canAll, user } = usePerm()
   const { id } = useParams()
   const navigate = useNavigate()
+  const [params, setParams] = useSearchParams()
   const [ov, setOv] = useState<Overview | null>(null)
   const [workstations, setWorkstations] = useState<WsNode[]>([])
   const [workspaces, setWorkspaces] = useState<WorkspaceOption[]>([])
@@ -472,9 +474,31 @@ export function EmployeeDetailPage() {
   const mayUse = (code: string) => canAll(code) || (can(code) && !!user?.id && e.owner_user_id === user.id)
   const canGrant = mayUse('workflow.grant')
   const canEdit = mayUse('employee.write')
+  const canManageKnowledge = canGrant && canAll('workflow.write')
+  const tabs = [
+    ['basic', '基本信息'], ['mcp', 'MCP 服务绑定'],
+    ['workflows', '已授权工作流'], ...(canManageKnowledge ? [['knowledge', '知识库授权']] : []),
+  ]
+  const tab = tabs.find(([key]) => key === params.get('tab'))?.[0] || 'basic'
+  const historyOpen = params.get('history') === '1'
+  function showTab(next: string, history = false) {
+    const query = new URLSearchParams(params)
+    query.set('tab', next)
+    if (history) query.set('history', '1')
+    else query.delete('history')
+    setParams(query)
+  }
 
   return (
     <section>
+      {tab === 'knowledge' ? (
+        <header className="page-header kg-header">
+          <EmployeeIdentity employee={e} />
+          <button className="btn-ghost" onClick={() => showTab('knowledge', !historyOpen)}>
+            <IconClock /> {historyOpen ? '返回授权设置' : '授权记录'}
+          </button>
+        </header>
+      ) : (
       <header className="page-header">
         <div>
           <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
@@ -508,10 +532,26 @@ export function EmployeeDetailPage() {
           </button>}
         </div>
       </header>
+      )}
+      <nav className="kg-tabs" aria-label="员工详情">
+        {tabs.map(([key, label]) => (
+          <button key={key} type="button" aria-current={key === tab ? 'page' : undefined}
+            onClick={() => showTab(key)}>{label}</button>
+        ))}
+      </nav>
 
       {error ? <div className="error">{error}</div> : null}
       {msg ? <div className="ok-msg">{msg}</div> : null}
 
+      {tab === 'knowledge' && <EmployeeKnowledgeAccess
+        key={e.id}
+        employeeId={e.id}
+        historyOpen={historyOpen}
+        bindings={mcpBindings}
+        openWorkflows={() => showTab('workflows')}
+        openAccess={() => showTab('knowledge')}
+      />}
+      {tab === 'basic' && <>
       <div className="panel">
         <div className="panel-header">
           <div>
@@ -739,7 +779,16 @@ export function EmployeeDetailPage() {
         </div>
       </div>
 
+      <EmployeeFeishuBinding
+        key={e.id}
+        employee={e}
+        binding={feishu}
+        onChange={(binding) => setOv((current) => current?.employee.id === e.id ? { ...current, feishu: binding } : current)}
+      />
+      </>}
+
       {/* 多用户 MCP 扩展能力与身份凭证绑定 */}
+      {tab === 'mcp' && (
       <div className="panel" style={{ marginTop: '1rem' }}>
         <div className="panel-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
           <div>
@@ -857,7 +906,10 @@ export function EmployeeDetailPage() {
                               <span style={{ fontWeight: 600, color: 'var(--text-primary)' }}>
                                 {server?.name || b.mcp_server_name || b.mcp_server_id}
                               </span>
-                              {isBuiltinWorkflow && (
+                              {isBuiltinWorkflow && canManageKnowledge && (
+                            <button className="btn-ghost btn-sm" onClick={() => showTab('knowledge')}>知识库授权</button>
+                          )}
+                          {isBuiltinWorkflow && (
                                 <span className="badge badge-ok" style={{ fontSize: '0.7rem', padding: '0.1rem 0.35rem' }}>
                                   系统内置
                                 </span>
@@ -948,7 +1000,9 @@ export function EmployeeDetailPage() {
           </table>
         </div>
       </div>
+      )}
 
+      {tab === 'workflows' && (
       <div className="panel" style={{ marginTop: '1rem' }}>
         <h2>已授权工作流</h2>
         {canGrant && <form
@@ -1005,13 +1059,7 @@ export function EmployeeDetailPage() {
           <p className="empty-tip">无（随工作流引用自动开放）</p>
         )}
       </div>
-
-      <EmployeeFeishuBinding
-        key={e.id}
-        employee={e}
-        binding={feishu}
-        onChange={(binding) => setOv((current) => current?.employee.id === e.id ? { ...current, feishu: binding } : current)}
-      />
+      )}
 
       {/* 删除数字员工危险操作二次确认弹窗 */}
       {showDeleteModal ? (

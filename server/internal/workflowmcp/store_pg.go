@@ -332,6 +332,13 @@ func (s *PostgresStore) ReplaceChunks(ctx context.Context, docID string, chunks 
 		return err
 	}
 	defer tx.Rollback()
+	if err := replaceChunksTx(ctx, tx, docID, chunks); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func replaceChunksTx(ctx context.Context, tx *sql.Tx, docID string, chunks []KnowledgeChunk) error {
 	if _, err := tx.ExecContext(ctx, `DELETE FROM knowledge_chunks WHERE doc_id = $1`, docID); err != nil {
 		return err
 	}
@@ -344,7 +351,7 @@ func (s *PostgresStore) ReplaceChunks(ctx context.Context, docID string, chunks 
 			return err
 		}
 	}
-	return tx.Commit()
+	return nil
 }
 
 func (s *PostgresStore) SearchKnowledge(ctx context.Context, query, namespace string, limit int) ([]KnowledgeHit, error) {

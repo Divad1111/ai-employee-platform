@@ -16,13 +16,16 @@ import (
 )
 
 func TestAutomationSendsOneResultCardPerChat(t *testing.T) {
-	for _, status := range []string{job.StatusSuccess, job.StatusFailed} {
+	for _, status := range []string{job.StatusSuccess, job.StatusFailed, job.StatusTimeout} {
 		t.Run(status, func(t *testing.T) {
 			ctx := context.Background()
 			vault, _ := secret.NewMemoryVault()
 			fs := feishu.NewService(vault)
 			sender := &feishu.MemorySender{}
 			fs.Sender = sender
+			if err := fs.UpsertBinding(feishu.Binding{EmployeeID: "E1", FeishuAlias: "小智"}); err != nil {
+				t.Fatal(err)
+			}
 			aud := audit.NewMemory()
 			jobs := job.NewService(job.NewMemoryStore(), aud, nil)
 			n := notification.New(fs, nil, jobs)
@@ -31,7 +34,7 @@ func TestAutomationSendsOneResultCardPerChat(t *testing.T) {
 			rule, _, err := auto.Create(ctx, automation.CreateInput{
 				Name: "协议字段检查", TriggerType: automation.TriggerCron, Timezone: "UTC",
 				TriggerConfig: json.RawMessage(`{"expr":"0 1 * * *"}`),
-				EmployeeID: "E1", Prompt: "check", NotifyChatID: "oc_test",
+				EmployeeID:    "E1", Prompt: "check", NotifyChatID: "oc_test", TimeoutSec: 3600,
 			}, "owner")
 			if err != nil {
 				t.Fatal(err)
@@ -39,6 +42,9 @@ func TestAutomationSendsOneResultCardPerChat(t *testing.T) {
 			_, j, err := auto.Fire(ctx, automation.FireRequest{Automation: rule, TriggerSource: "cron"}, "owner", "")
 			if err != nil {
 				t.Fatal(err)
+			}
+			if j.TimeoutSec != 3600 {
+				t.Fatalf("unexpected automation timeout: %d", j.TimeoutSec)
 			}
 			if len(sender.Sent) != 2 || !strings.Contains(sender.Sent[0].Content, "已触发") || !strings.Contains(sender.Sent[1].Content, "已创建") {
 				t.Fatalf("unexpected task receipts: %+v", sender.Sent)
@@ -53,6 +59,9 @@ func TestAutomationSendsOneResultCardPerChat(t *testing.T) {
 			if status == job.StatusFailed {
 				title, color = "执行失败", "red"
 				payload["error"] = "工作站节点启动超时"
+			} else if status == job.StatusTimeout {
+				title, color = "已超时", "orange"
+				payload["error"] = "连续 30 分钟未收到回复或执行进展，任务已超时"
 			}
 			j, err = jobs.Transition(ctx, j.ID, status, "workstation", "", payload)
 			if err != nil {
@@ -65,6 +74,11 @@ func TestAutomationSendsOneResultCardPerChat(t *testing.T) {
 			}
 			if len(sender.Sent) != 3 {
 				t.Fatalf("expected one terminal card after two receipts, got %d cards", len(sender.Sent))
+			}
+			for _, reply := range sender.Sent {
+				if !strings.Contains(reply.Content, "定时任务  ·  执行员工 小智(E1)") {
+					t.Fatal(reply.Content)
+				}
 			}
 			last := sender.Sent[2]
 			var card feishu.Card

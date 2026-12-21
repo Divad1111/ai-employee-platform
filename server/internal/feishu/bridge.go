@@ -149,7 +149,6 @@ func (b *Bridge) CreateFromFeishuWithAttachments(ctx context.Context, employeeID
 		Prompt:           prompt,
 		InputAttachments: files,
 		IdempotencyKey:   idempotencyKey,
-		TimeoutSec:       600,
 		CreatedBy:        userID,
 		Source:           job.SourceFeishu,
 	}, userID, clientIP)

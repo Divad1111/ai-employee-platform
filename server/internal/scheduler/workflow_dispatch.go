@@ -284,11 +284,14 @@ func (s *Service) sessionMCPSecretFor(ctx context.Context, employeeID, service s
 	if cached, ok := s.mcpTokens[key]; ok && (cached.expiresAt.IsZero() || time.Until(cached.expiresAt) > time.Hour) {
 		return cached.secret, nil
 	}
-	// The read-only token is deliberately non-expiring. ACP accepts MCP headers
-	// only when the session starts; session generation changes rotate it, and
-	// the token remains explicitly revocable through MCP token management.
+	// Employee workflow sessions can use explicit per-document grants.
+	// Other providers and manually issued read tokens remain read-only.
+	scope := mcpauth.ScopeRead
+	if service == mcpauth.Workflow {
+		scope = mcpauth.ScopeEmployeeWorkflow
+	}
 	issued, err := s.MCPAuth.IssueFor(ctx, service, mcpauth.SubjectEmployee, employeeID,
-		mcpauth.ScopeRead, "employee-session", "scheduler", 0)
+		scope, "employee-session", "scheduler", 0)
 	if err != nil || issued == nil {
 		return "", err
 	}

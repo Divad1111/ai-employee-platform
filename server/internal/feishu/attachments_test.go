@@ -103,7 +103,8 @@ func TestAttachmentStageIsolationAndJobPersistence(t *testing.T) {
 	if !strings.Contains(sender.Sent[len(sender.Sent)-1].Content, "没有待派单") {
 		t.Fatal("successful task did not consume pending files")
 	}
-	if !strings.Contains(sender.Sent[len(sender.Sent)-1].Content, j.ID) || !strings.Contains(sender.Sent[len(sender.Sent)-1].Content, "需求文档.pdf") {
+	history := sender.Sent[len(sender.Sent)-1].Content
+	if !strings.Contains(history, j.ID) || !strings.Contains(history, "需求文档.pdf") || !strings.Contains(history, "测试员工("+j.EmployeeID+")") {
 		t.Fatal("consumed attachments disappeared from /files history")
 	}
 	// A new service has an empty pending buffer but can read persisted manifests.

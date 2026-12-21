@@ -18,7 +18,7 @@
 
 默认输出脚本所在目录的 `.env`；自定义输出分别使用 PowerShell 的 `-Output` 或 Shell 的 `--output`，相对路径以当前工作目录为准。Shell 新文件权限为 `0600`；Windows 创建文件时设置专用 ACL，仅当前用户、SYSTEM 和 Administrators 可访问。原 Python 脚本保留兼容旧调用，正常安装不再依赖它。
 
-先确定实际镜像：在线部署填写已发布版本或核验后的 digest；源码构建可用 `aie-control-plane:local` / `aie-admin:local`；离线包填导入后对应的本地版本标签。下例使用源码构建标签，随后需构建相应镜像。
+先确定实际镜像：在线部署按[签名校验流程](../deploy/README.md)填写已核验的 digest；源码构建可用 `aie-control-plane:local` / `aie-admin:local`；离线包填导入后对应的本地版本标签。下例使用源码构建标签，随后需构建相应镜像。只有本地构建和离线导入才使用 `-AllowMutableTags` 或 `--allow-mutable-tags`。
 
 ### Windows PowerShell
 
@@ -26,14 +26,14 @@
 
 ```powershell
 Set-Location deploy
-.\generate-env.ps1 -Domain employee.example.com -ServerImage aie-control-plane:local -AdminImage aie-admin:local
+.\generate-env.ps1 -Domain employee.example.com -ServerImage aie-control-plane:local -AdminImage aie-admin:local -AllowMutableTags
 ```
 
 ### Windows CMD
 
 ```cmd
 cd deploy
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\generate-env.ps1 -Domain employee.example.com -ServerImage aie-control-plane:local -AdminImage aie-admin:local
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\generate-env.ps1 -Domain employee.example.com -ServerImage aie-control-plane:local -AdminImage aie-admin:local -AllowMutableTags
 ```
 
 PowerShell 如因执行策略无法直接运行脚本，也可使用上面的 CMD 命令；`Bypass` 仅对该次进程生效，不修改系统执行策略。
@@ -44,7 +44,7 @@ PowerShell 如因执行策略无法直接运行脚本，也可使用上面的 CM
 
 ```bash
 cd deploy
-sh ./generate-env.sh --domain employee.example.com --server-image aie-control-plane:local --admin-image aie-admin:local
+sh ./generate-env.sh --domain employee.example.com --allow-mutable-tags --server-image aie-control-plane:local --admin-image aie-admin:local
 ```
 
 ### Linux
@@ -53,7 +53,7 @@ sh ./generate-env.sh --domain employee.example.com --server-image aie-control-pl
 
 ```bash
 cd deploy
-sh ./generate-env.sh --domain employee.example.com --server-image aie-control-plane:local --admin-image aie-admin:local
+sh ./generate-env.sh --domain employee.example.com --allow-mutable-tags --server-image aie-control-plane:local --admin-image aie-admin:local
 ```
 
 ### 群晖 DSM
@@ -62,7 +62,7 @@ SSH 进入部署目录，保存仓库中的 `generate-env.sh` 与 `.env.example`
 
 ```sh
 cd /volume1/docker/ai-employee
-sh ./generate-env.sh --domain employee.example.com --server-image aie-control-plane:local --admin-image aie-admin:local
+sh ./generate-env.sh --domain employee.example.com --allow-mutable-tags --server-image aie-control-plane:local --admin-image aie-admin:local
 ```
 
 脚本会检查 OpenSSL 和 awk，缺失时明确报错且不生成配置。也可在其他机器运行原生脚本，再通过受控文件传输复制 `.env`。使用 `sh` 显式运行无需为脚本添加执行权限；从 Windows 复制 `.sh` 时保留 LF 换行，仓库已配置对应的 `.gitattributes`。
@@ -143,11 +143,11 @@ done
 
 | 配置项 | 默认/模板值 | 是否必填及含义 |
 | --- | --- | --- |
-| `AIE_CONTROL_PLANE_IMAGE` | `aie-control-plane:security-20261025` | 必填；控制面与迁移共用镜像，填写实际存在的版本/digest。在线用完整仓库引用，离线用本地标签，不能按归档文件名猜测标签 |
-| `AIE_ADMIN_IMAGE` | `aie-admin:security-20261025` | 必填；与控制面匹配的管理后台镜像 |
-| `AIE_POSTGRES_IMAGE` | `postgres:16-alpine` | 可选；数据库镜像，不要未经数据库升级流程跨 PostgreSQL 主版本替换 |
-| `AIE_INIT_IMAGE` | `busybox:1.37.0` | 可选；创建数据子目录并初始化容器用户权限的镜像 |
-| `AIE_GATEWAY_IMAGE` | `caddy:2-alpine` | 可选；`public` profile 启动的 HTTPS 网关镜像 |
+| `AIE_CONTROL_PLANE_IMAGE` | 空 | 必填；控制面与迁移共用镜像，在线用完整仓库引用和摘要，离线用本地标签，不能按归档文件名猜测标签 |
+| `AIE_ADMIN_IMAGE` | 空 | 必填；与控制面匹配的管理后台镜像 |
+| `AIE_POSTGRES_IMAGE` | 空，Compose 固定摘要 | 可选；数据库镜像，不要未经数据库升级流程跨 PostgreSQL 主版本替换 |
+| `AIE_INIT_IMAGE` | 空，Compose 固定摘要 | 可选；创建数据子目录并初始化容器用户权限的镜像 |
+| `AIE_GATEWAY_IMAGE` | 空，Compose 固定摘要 | 可选；`public` profile 启动的 HTTPS 网关镜像 |
 | `AIE_PG_DATA_DIR` | `./data/postgres` | 数据库宿主机目录，相对路径以 Compose 文件目录为基准。群晖可用 `/volume1/docker/ai-employee/data/postgres` |
 | `AIE_SERVER_DATA_DIR` | `./data/server` | 包含 CA、Vault、附件、备份等；升级保留整个目录。群晖可用 `/volume1/docker/ai-employee/data/server` |
 
@@ -176,6 +176,8 @@ Caddy 证书和 CA 保存在命名卷 `gateway_data`，配置状态保存在 `ga
 | `AIE_ADMIN_PORT` | `8088` | 宿主机 `127.0.0.1` 的 HTTP 管理后台端口，映射容器 80；改为 9088 仍是 HTTP，经 HTTPS 代理访问 |
 | `AIE_GRPC_PORT` | `9090` | 宿主机 mTLS gRPC 端口，映射容器 9090，并通过注册端点告知工作站；NAT 对外端口应与声明一致 |
 | `AIE_GRPC_BIND_IP` | `127.0.0.1` | 远程工作站需要改成服务器内网 IP，并限制防火墙来源。`0.0.0.0` 表示所有 IPv4 网卡，需明确评估暴露范围 |
+| `AIE_GRPC_CERT_HOST` | 空 | 工作站单独使用的 gRPC 主机名或 IP，不含协议或端口。服务端启动时将其写入证书 SAN |
+| `AIE_GRPC_ALLOWED_CIDRS` | 空 | 远程工作站来源网段，多个网段用逗号分隔。设置后控制面在 TLS 握手前拒绝不在网段内的连接。绑定到非回环地址时必须配置并同步设置宿主机防火墙 |
 | `AIE_ENV` | `production` | 生产保持该值，启用强密钥/HTTPS 配置校验和管理员 MFA 要求，不要改成 development 绕过错误 |
 | `AIE_SEED_DEMO` | `0` | 演示业务数据开关，生产保持 0，不用于生成生产管理员 |
 | `AIE_PUBLIC_SERVER_URL` | `https://CHANGE_ME.example.com` | 生产必填；实际完整 HTTPS 基址，非默认 HTTPS 端口需带端口；不自动创建监听、证书或代理 |

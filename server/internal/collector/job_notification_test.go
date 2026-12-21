@@ -57,8 +57,12 @@ func TestTaskBotMCP(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "tenant_access_token": "tenant-only", "expire": 7200})
 		case "/open-apis/im/v1/messages":
 			var v map[string]any
-			if json.NewDecoder(r.Body).Decode(&v) != nil || r.Header.Get("Authorization") != "Bearer tenant-only" || r.URL.Query().Get("receive_id_type") != "open_id" || v["msg_type"] != "text" || text(v, "uuid") == "" || !strings.Contains(text(v, "content"), "review") {
-				t.Error("expected platform bot private text with UUID")
+			if json.NewDecoder(r.Body).Decode(&v) != nil || r.Header.Get("Authorization") != "Bearer tenant-only" || r.URL.Query().Get("receive_id_type") != "open_id" || text(v, "uuid") == "" {
+				t.Error("expected platform bot private card with UUID")
+			}
+			if got := checkCardMarkdown(t, v, false); got != "SVN r229457\n**review** ＜at id=all>" ||
+				!strings.Contains(text(v, "content"), "平台任务 · alice") || !strings.Contains(text(v, "content"), "发送时间") {
+				t.Errorf("unexpected task card: %v", v)
 			}
 			targets = append(targets, text(v, "receive_id"))
 			keys = append(keys, text(v, "uuid"))
@@ -75,7 +79,7 @@ func TestTaskBotMCP(t *testing.T) {
 	bot := feishu.NewService(vault)
 	bot.SetConfig(feishu.Config{AppID: app, AppSecretRef: ref.ID, Enabled: true})
 	bot.SetLarkClient(lark.NewClient(app, "test", lark.WithOpenBaseUrl(api.URL)))
-	if _, err := bot.SendJobText(ctx, "other", "ou_direct", "review", "key"); err == nil {
+	if _, err := bot.SendJobCard(ctx, "other", "ou_direct", "alice", "review", "key"); err == nil {
 		t.Fatal("accepted changed app")
 	}
 	accounts := NewService(NewMemoryStore(), nil)
@@ -101,11 +105,11 @@ func TestTaskBotMCP(t *testing.T) {
 		}
 		return j, nil
 	},
-		SendText: func(ctx context.Context, owner, appID, openID, body, key string) (string, error) {
+		SendCard: func(ctx context.Context, owner, appID, openID, body, key string) (string, error) {
 			if owner != "alice" {
 				t.Error("wrong owner")
 			}
-			out, err := bot.SendJobText(ctx, appID, openID, body, key)
+			out, err := bot.SendJobCard(ctx, appID, openID, owner, body, key)
 			if err != nil {
 				return "", err
 			}
@@ -164,7 +168,7 @@ func TestTaskBotMCP(t *testing.T) {
 	if grant == "" || !strings.Contains(call(grant, "tools/list", nil), mcpserver.NotifyTool) || strings.Contains(call("", "tools/list", nil), mcpserver.NotifyTool) {
 		t.Fatal("grant discovery")
 	}
-	args := map[string]any{"username": "bob", "revision": "r229457", "text": "review"}
+	args := map[string]any{"username": "bob", "revision": "r229457", "text": "**review** <at id=all>"}
 	check := func(grant, want string) {
 		t.Helper()
 		out := call(grant, "tools/call", args)

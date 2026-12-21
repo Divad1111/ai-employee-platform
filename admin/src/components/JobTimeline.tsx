@@ -43,6 +43,7 @@ function statusLabel(code: string) {
 function eventTone(ev: JobEvent): 'danger' | 'success' | 'warning' | 'info' | 'neutral' {
   const payload = ev.payload || {}
   const target = (payload.to || payload.status || '').toUpperCase()
+  if (target === 'UNKNOWN' || target === 'BLOCKED' || ev.event_type === 'RECOVERY') return 'warning'
   if (payload.error || payload.reason || target === 'FAILED' || target === 'TIMEOUT' || target === 'ERROR') {
     return 'danger'
   }
@@ -57,6 +58,7 @@ function eventTone(ev: JobEvent): 'danger' | 'success' | 'warning' | 'info' | 'n
 
 function eventTitle(ev: JobEvent) {
   const payload = ev.payload || {}
+  if (ev.event_type === 'RECOVERY') return '核实原任务'
   if (ev.event_type === 'CREATED') return '任务已创建'
   if (ev.event_type === 'FEISHU_RECEIPT') return '飞书收单卡片已送达'
   if (ev.event_type === 'SCHEDULING_BLOCKED') return '调度受阻，等待重试'
@@ -72,7 +74,7 @@ function eventTitle(ev: JobEvent) {
     return SESSION_LABEL[payload.event] || '会话事件'
   }
   if (ev.event_type === 'STATUS' && payload.from && payload.to) {
-    return `${statusLabel(payload.from)} → ${statusLabel(payload.to)}`
+    return `${statusLabel(payload.from)} → ${statusLabel(payload.to)}${payload.recovered === 'true' ? ' · 已恢复执行结果' : ''}`
   }
   return ev.event_type
 }
@@ -125,12 +127,14 @@ function TimelineItem({ ev, last }: { ev: JobEvent; last: boolean }) {
           <time dateTime={ev.created_at}>{formatDateTime(ev.created_at)}</time>
         </div>
         <div className="job-tl-meta">
-          {payload.to ? <StatusBadge status={payload.to} /> : null}
+          {payload.to ? <StatusBadge status={payload.to === 'UNKNOWN' ? 'JOB_UNKNOWN' : payload.to} /> : null}
           {payload.workstation_id ? <span>工作站 {payload.workstation_id}</span> : null}
           {payload.session_id ? <span>会话 {payload.session_id}</span> : null}
           {payload.agent && !tokens ? <span>Agent {payload.agent}</span> : null}
         </div>
         {error ? <div className="job-tl-error">{error}</div> : null}
+        {payload.completed_at && <div className="job-tl-note">实际结束时间 {formatDateTime(payload.completed_at)}</div>}
+        {payload.evidence && <div className="job-tl-note">核验依据 · {payload.evidence}</div>}
         {tokens ? <div className="job-tl-note">{tokens}</div> : null}
         {message && message !== error ? <div className="job-tl-note">{message}</div> : null}
         {ev.event_type === 'INQUIRY_RESOLVED' && payload.option_name ? <div className="job-tl-note">回答：{payload.option_name}</div> : null}

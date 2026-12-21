@@ -10,14 +10,32 @@ import (
 
 // TaskNotice 保留通知各字段的原始含义，避免从展示文案反推任务状态。
 type TaskNotice struct {
-	Rule, Source, JobID, Status, Summary, Employee string
-	StartedAt, CompletedAt                         time.Time
-	ChainStopped                                   bool
+	Rule, Source, JobID, Status, Summary string
+	EmployeeID, EmployeeName             string
+	StartedAt, CompletedAt               time.Time
+	ChainStopped                         bool
+	Recovered                            bool
+}
+
+// FormatEmployee 统一卡片中的执行员工展示，兼容仅保存了姓名或 ID 的历史任务。
+func FormatEmployee(name, id string) string {
+	name, id = strings.TrimSpace(name), strings.TrimSpace(id)
+	switch {
+	case id == "":
+		return name
+	case name == "" || strings.EqualFold(name, id):
+		return id
+	default:
+		return name + "(" + id + ")"
+	}
 }
 
 func (s *Service) NotifyTask(ctx context.Context, chatID string, notice TaskNotice) error {
 	if s == nil || s.Sender == nil || chatID == "" {
 		return nil
+	}
+	if notice.EmployeeID != "" && notice.EmployeeName == "" {
+		notice.EmployeeName = s.getEmployeeDisplayName(ctx, notice.EmployeeID)
 	}
 	return s.Sender.Send(ctx, Reply{ChatID: chatID, Content: notice.Card().MustJSON()})
 }
@@ -26,15 +44,18 @@ func BuildJobResultCard(jobID, status, summary string) *Card {
 	return TaskNotice{JobID: jobID, Status: status, Summary: summary}.Card()
 }
 
-func BuildTaskCreatedCard(jobID, employeeName, instructionPreview, identityNote string) *Card {
+func BuildTaskCreatedCard(jobID, employeeID, employeeName, instructionPreview, identityNote string) *Card {
 	return TaskNotice{
-		JobID: jobID, Status: "CREATED", Employee: employeeName,
+		JobID: jobID, Status: "CREATED", EmployeeID: employeeID, EmployeeName: employeeName,
 		Summary: strings.TrimSpace(instructionPreview + "\n\n" + identityNote),
 	}.Card()
 }
 
-func BuildTaskFailedCard(err error, identityNote string) *Card {
-	return TaskNotice{Status: "CREATE_FAILED", Summary: strings.TrimSpace(fmt.Sprint(err) + "\n\n" + identityNote)}.Card()
+func BuildTaskFailedCard(employeeID, employeeName string, err error, identityNote string) *Card {
+	return TaskNotice{
+		Status: "CREATE_FAILED", EmployeeID: employeeID, EmployeeName: employeeName,
+		Summary: strings.TrimSpace(fmt.Sprint(err) + "\n\n" + identityNote),
+	}.Card()
 }
 
 type taskStyle struct{ label, color, fallback string }
@@ -47,6 +68,7 @@ var taskStyles = map[string]taskStyle{
 	"STARTING":      {"启动中", "blue", "工作站正在启动任务。"},
 	"RUNNING":       {"执行中", "blue", "工作站正在执行任务。"},
 	"SUCCESS":       {"已完成", "green", "任务已完成，未返回文字结果。"},
+	"BLOCKED":       {"任务受阻", "orange", "执行已结束，部分工作未完成。"},
 	"FAILED":        {"执行失败", "red", "未返回错误详情，请查看任务时间线。"},
 	"TIMEOUT":       {"已超时", "orange", "任务未在规定时间内完成。"},
 	"CANCELLED":     {"已取消", "grey", "任务已停止。"},
@@ -73,11 +95,14 @@ func (n TaskNotice) Card() *Card {
 	if source != "" {
 		contextLine = append(contextLine, source)
 	}
-	if n.Employee != "" {
-		contextLine = append(contextLine, "执行员工 "+n.Employee)
+	if employee := FormatEmployee(n.EmployeeName, n.EmployeeID); employee != "" {
+		contextLine = append(contextLine, "执行员工 "+employee)
 	}
 	if !n.StartedAt.IsZero() && n.CompletedAt.After(n.StartedAt) {
 		contextLine = append(contextLine, "用时 "+taskDuration(n.CompletedAt.Sub(n.StartedAt)))
+	}
+	if n.Recovered {
+		style.label += " · 已恢复执行结果"
 	}
 	card := NewCard(title, CardTemplate(style.color), style.label, strings.Join(contextLine, "  ·  "))
 	summary := strings.TrimSpace(n.Summary)

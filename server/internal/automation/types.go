@@ -20,6 +20,8 @@ const (
 	RunJobCreated = "job_created"
 	RunSuccess    = "success"
 	RunFailed     = "failed"
+	RunBlocked    = "blocked"
+	RunTimeout    = "timeout"
 	RunSkipped    = "skipped"
 )
 
@@ -33,6 +35,7 @@ type Automation struct {
 	Prompt        string          `json:"prompt"`
 	Timezone      string          `json:"timezone"`
 	NotifyChatID  string          `json:"notify_chat_id"`
+	TimeoutSec    int             `json:"timeout_sec"`
 	TriggerConfig json.RawMessage `json:"trigger_config"`
 	LastFiredAt   *time.Time      `json:"last_fired_at,omitempty"`
 	CreatedBy     string          `json:"created_by"`
@@ -101,6 +104,7 @@ type CreateInput struct {
 	Prompt        string          `json:"prompt"`
 	Timezone      string          `json:"timezone"`
 	NotifyChatID  string          `json:"notify_chat_id"`
+	TimeoutSec    int             `json:"timeout_sec"`
 	TriggerConfig json.RawMessage `json:"trigger_config"`
 }
 
@@ -112,6 +116,7 @@ type UpdateInput struct {
 	Prompt        *string          `json:"prompt,omitempty"`
 	Timezone      *string          `json:"timezone,omitempty"`
 	NotifyChatID  *string          `json:"notify_chat_id,omitempty"`
+	TimeoutSec    *int             `json:"timeout_sec,omitempty"`
 	TriggerConfig *json.RawMessage `json:"trigger_config,omitempty"`
 }
 

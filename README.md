@@ -93,7 +93,7 @@ PVE 集群、Linux 虚拟机、软件部署与自动更新：**[PVE 与软件管
 cd deploy
 
 # 仅首次安装：生成独立随机密钥；替换为你的域名
-sh ./generate-env.sh --domain employee.example.com \
+sh ./generate-env.sh --domain employee.example.com --allow-mutable-tags \
   --server-image aie-control-plane:local \
   --admin-image aie-admin:local
 
@@ -103,7 +103,7 @@ docker compose -f docker-compose.yml -f docker-compose.build.yml --profile publi
 
 上述是 macOS/Linux/群晖的系统 Shell 命令（需 OpenSSL）；Windows 使用 `generate-env.ps1 -Domain ... -ServerImage ... -AdminImage ...`，完整 PowerShell/CMD 命令见环境配置手册。首次配置无需安装 Python。
 
-浏览器访问 `https://employee.example.com/setup`，输入 `.env` 中的 `AIE_SETUP_TOKEN` 创建管理员，然后前往审批中心完成 TOTP 绑定。远程工作站接入前，还需在 `.env` 中将 `AIE_GRPC_BIND_IP` 设为服务器的内网 IP，并在防火墙中允许工作站来源访问 gRPC 端口，再重建 `control-plane`。默认 HTTP、管理后台和 gRPC 宿主机端口只绑定回环，PostgreSQL 不发布宿主机端口。
+浏览器访问 `https://employee.example.com/setup`，输入 `.env` 中的 `AIE_SETUP_TOKEN` 创建管理员，然后前往审批中心完成 TOTP 绑定。远程工作站接入前，还需在 `.env` 中将 `AIE_GRPC_BIND_IP` 设为服务器的内网 IP，填写工作站来源网段 `AIE_GRPC_ALLOWED_CIDRS`，并在防火墙中允许工作站来源访问 gRPC 端口，再重建 `control-plane`。默认 HTTP、管理后台和 gRPC 宿主机端口只绑定回环，PostgreSQL 不发布宿主机端口。
 
 ### 工作站快速接入（以 macOS / Linux 为例）
 ```bash

@@ -25,6 +25,65 @@ func TestLoadDefaults(t *testing.T) {
 	}
 }
 
+func TestLoadGRPCAllowedCIDRs(t *testing.T) {
+	t.Setenv("AIE_ENV", "development")
+	t.Setenv("AIE_GRPC_ALLOWED_CIDRS", "192.168.4.0/24, 10.20.0.0/16")
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load 失败: %v", err)
+	}
+	if len(cfg.GRPCAllowedCIDRs) != 2 {
+		t.Fatalf("期望两个 gRPC 来源网段，实际=%d", len(cfg.GRPCAllowedCIDRs))
+	}
+}
+
+func TestLoadRejectsUnboundedGRPCAllowedCIDR(t *testing.T) {
+	t.Setenv("AIE_ENV", "development")
+	for _, value := range []string{"0.0.0.0/0", "::/0", "::ffff:0.0.0.0/96", "127.0.0.1/32,", "invalid"} {
+		t.Setenv("AIE_GRPC_ALLOWED_CIDRS", value)
+		if _, err := Load(); err == nil {
+			t.Fatalf("不应接受 %q", value)
+		}
+	}
+}
+
+func TestGRPCBindRequiresSources(t *testing.T) {
+	t.Setenv("AIE_ENV", "development")
+	t.Setenv("AIE_GRPC_BIND_IP", "127.0.0.1")
+	t.Setenv("AIE_GRPC_LOCAL_GATEWAY", "172.30.20.1")
+	t.Setenv("AIE_GRPC_ALLOWED_CIDRS", "")
+	cfg, err := Load()
+	if err != nil || len(cfg.GRPCAllowedCIDRs) != 3 {
+		t.Fatalf("本地模式应仅允许回环和网桥网关，实际 %v %v", cfg, err)
+	}
+	t.Setenv("AIE_GRPC_BIND_IP", "192.0.2.10")
+	if _, err := Load(); err == nil {
+		t.Fatal("远程绑定需要明确的来源限制")
+	}
+	t.Setenv("AIE_GRPC_ALLOWED_CIDRS", "192.0.2.12/32")
+	t.Setenv("AIE_GRPC_CERT_HOST", "grpc.example.com")
+	cfg, err = Load()
+	if err != nil || len(cfg.GRPCAllowedCIDRs) != 1 || cfg.GRPCAllowedCIDRs[0].String() != "192.0.2.12/32" ||
+		len(cfg.GRPCCertHosts) != 2 || cfg.GRPCCertHosts[0] != "192.0.2.10" || cfg.GRPCCertHosts[1] != "grpc.example.com" {
+		t.Fatalf("远程模式仅允许显式来源并提供证书地址，实际 %v %v", cfg, err)
+	}
+}
+
+func TestGRPCStandaloneDefaults(t *testing.T) {
+	t.Setenv("AIE_ENV", "development")
+	t.Setenv("AIE_GRPC_ALLOWED_CIDRS", "")
+	t.Setenv("AIE_GRPC_BIND_IP", "")
+	t.Setenv("AIE_GRPC_ADDR", ":9090")
+	if _, err := Load(); err == nil {
+		t.Fatal("直接监听非回环地址必须限制来源")
+	}
+	t.Setenv("AIE_GRPC_ADDR", "127.0.0.1:9090")
+	t.Setenv("AIE_GRPC_CERT_HOST", "*.example.com")
+	if _, err := Load(); err == nil {
+		t.Fatal("不应接受通配符主机名")
+	}
+}
+
 func TestPgxConnString(t *testing.T) {
 	rawURL := "postgres://qixia:qixia,./123@postgres:5432/aie?sslmode=disable"
 	_, err := pgx.ParseConfig(rawURL)

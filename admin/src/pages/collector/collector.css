@@ -3,7 +3,7 @@
 .col-page-header h1 { font-size:28px; letter-spacing:-.5px; margin:8px 0; }
 .col-page-header p,.col-muted { color:#6a7a8c; font-size:13px; line-height:1.8; }
 .col-eyebrow { font-size:11px; letter-spacing:1.4px; font-weight:700; color:#287d8e; }
-.col-actions { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+:where(.collector-page, .collector-identity) .col-actions { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
 .col-tabs { display:flex; gap:24px; border-bottom:1px solid #e3eaf0; margin-bottom:24px; overflow:auto; }
 .col-tabs button { background:none; border:0; border-bottom:3px solid transparent; border-radius:0; padding:14px 2px; color:#6a7a8c; white-space:nowrap; cursor:pointer; }
 .col-tabs button.active { color:#137c88; border-color:#137c88; font-weight:650; }

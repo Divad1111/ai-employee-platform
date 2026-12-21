@@ -45,6 +45,10 @@ jobs:
   # ====================================================
   build-and-push-ghcr:
     name: Push Multi-Arch Images to GHCR
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     steps:
@@ -80,6 +84,7 @@ jobs:
             type=sha,prefix=sha-,format=short
 
       - name: Build and push Control Plane image
+        id: server
         uses: docker/build-push-action@v6
         with:
           context: .
@@ -109,6 +114,7 @@ jobs:
             type=sha,prefix=sha-,format=short
 
       - name: Build and push Admin Web image
+        id: admin
         uses: docker/build-push-action@v6
         with:
           context: .
@@ -122,6 +128,38 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
+      - name: Install Syft
+        uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+
+      - name: Install Cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+
+      - name: Sign and verify release images and SPDX inventories
+        working-directory: deploy
+        env:
+          SERVER_DIGEST: ${{ steps.server.outputs.digest }}
+          ADMIN_DIGEST: ${{ steps.admin.outputs.digest }}
+          # Compose only renders the service list. No containers are started.
+          POSTGRES_PASSWORD: ci-config-only
+          AIE_SECRET_MASTER_KEY: ci-config-only
+          AIE_BACKUP_MASTER_KEY: ci-config-only
+          AIE_SETUP_TOKEN: ci-config-only
+        run: |
+          export AIE_CONTROL_PLANE_IMAGE="ghcr.io/${GITHUB_REPOSITORY,,}/control-plane@$SERVER_DIGEST"
+          export AIE_ADMIN_IMAGE="ghcr.io/${GITHUB_REPOSITORY,,}/admin@$ADMIN_DIGEST"
+          node verify-images.mjs --create
+          cosign sign-blob --yes --bundle images.sigstore.json images.json
+          node verify-images.mjs --identity "$GITHUB_SERVER_URL/$GITHUB_WORKFLOW_REF"
+
+      - name: Upload signed online deployment manifest
+        uses: actions/upload-artifact@v4
+        with:
+          name: signed-images
+          path: |
+            deploy/images.json
+            deploy/images.sigstore.json
+          if-no-files-found: error
+
   # ====================================================
   # 2. 离线镜像打包：生成群晖 NAS (DSM) / 离线服务器 .tar.gz 镜像包
   # ====================================================
@@ -131,6 +169,9 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Check image pins and manifest policy
+        run: node --test deploy/verify-images.test.mjs
 
       - name: Set up QEMU
         uses: docker/setup-qemu-action@v3
@@ -242,11 +283,17 @@ jobs:
   release-assets:
     name: Attach Release Assets
     if: github.event_name == 'release' || startsWith(github.ref, 'refs/tags/') || (github.event_name == 'workflow_dispatch' && inputs.tag_name != '')
-    needs: [build-docker-dsm, build-workstation-binaries]
+    needs: [build-and-push-ghcr, build-docker-dsm, build-workstation-binaries]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
+      - name: Download signed online deployment manifest
+        uses: actions/download-artifact@v4
+        with:
+          name: signed-images
+          path: dist
+
       - name: Download Docker DSM packages
         uses: actions/download-artifact@v4
         with:
@@ -286,6 +333,8 @@ jobs:
             dist/control-plane-dsm-*.tar.gz
             dist/admin-dsm-*.tar.gz
             dist/aew-*
+            dist/images.json
+            dist/images.sigstore.json
             dist/SHA256SUMS.txt
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

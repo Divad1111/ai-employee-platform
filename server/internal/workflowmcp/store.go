@@ -39,6 +39,10 @@ type Store interface {
 	SearchKnowledge(ctx context.Context, query, namespace string, limit int) ([]KnowledgeHit, error)
 	ListAllDocIDs(ctx context.Context) ([]string, error)
 
+	KnowledgeAccess(context.Context, string, *AccessChange) (*AccessView, error)
+	KnowledgeHistory(context.Context, string, int64) ([]KnowledgeEvent, error)
+	CommitKnowledgeEdit(context.Context, KnowledgeEdit) (*KnowledgeDoc, error)
+
 	// Grants
 	ListGrantsByEmployee(ctx context.Context, employeeID string) ([]EmployeeGrant, error)
 	ListEmployeesByWorkflow(ctx context.Context, workflowID string) ([]EmployeeGrant, error)

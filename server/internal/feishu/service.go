@@ -670,7 +670,7 @@ func (s *Service) cacheStatus(res *StatusResult) {
 }
 
 // SendMessage 基于官方 SDK 发送消息至飞书用户或群聊
-// content 可以是纯文本字符串，也可以是消息卡片 JSON（自动检测）
+// 已构建的 2.0 卡片直接发送，普通消息统一包装为 Markdown 卡片。
 func (s *Service) SendMessage(ctx context.Context, receiveIDType, receiveID, content string) (*SendResult, error) {
 	return s.SendMessageWithKey(ctx, receiveIDType, receiveID, content, "")
 }
@@ -678,19 +678,27 @@ func (s *Service) SendMessage(ctx context.Context, receiveIDType, receiveID, con
 // SendMessageWithKey uses Feishu's message UUID to avoid duplicate receipts
 // when a successful create response is lost and the card worker retries.
 func (s *Service) SendMessageWithKey(ctx context.Context, receiveIDType, receiveID, content, key string) (*SendResult, error) {
-	return s.sendMessage(ctx, receiveIDType, receiveID, content, key, "")
+	if content == "" {
+		content = BuildTestMessageCard("").MustJSON()
+	} else if !IsCardJSON(content) {
+		content = BuildMessageCard("平台消息", content).MustJSON()
+	}
+	return s.sendCardJSON(ctx, receiveIDType, receiveID, content, key, "")
 }
 
-// SendJobText is intentionally limited to plain text and an OpenID verified
-// against the same app as the SDK client. Never interpret job output as a card.
-func (s *Service) SendJobText(ctx context.Context, appID, openID, content, key string) (*SendResult, error) {
-	if appID == "" || !strings.HasPrefix(openID, "ou_") || strings.TrimSpace(content) == "" {
+// SendJobCard 由平台提供署名和卡片结构，任务输出只能作为正文。
+func (s *Service) SendJobCard(ctx context.Context, appID, openID, username, content, key string) (*SendResult, error) {
+	if appID == "" || !strings.HasPrefix(openID, "ou_") || strings.TrimSpace(username) == "" || strings.TrimSpace(content) == "" {
 		return nil, errors.New("无效的飞书任务私聊参数")
 	}
-	return s.sendMessage(ctx, larkim.CreateMessageV1ReceiveIDTypeOpenId, openID, content, key, appID)
+	card := BuildMessageCard("平台任务 · "+username, content)
+	return s.sendCardJSON(ctx, larkim.CreateMessageV1ReceiveIDTypeOpenId, openID, card.MustJSON(), key, appID)
 }
 
-func (s *Service) sendMessage(ctx context.Context, receiveIDType, receiveID, content, key, expectedApp string) (*SendResult, error) {
+func (s *Service) sendCardJSON(ctx context.Context, receiveIDType, receiveID, content, key, expectedApp string) (*SendResult, error) {
+	if content == "" {
+		return nil, errors.New("卡片序列化失败")
+	}
 	s.mu.RLock()
 	client := s.larkClient
 	cfg := s.cfg
@@ -727,27 +735,10 @@ func (s *Service) sendMessage(ctx context.Context, receiveIDType, receiveID, con
 		}
 	}
 
-	// 根据 content 内容自动判断消息类型：卡片 JSON 使用 interactive，否则使用 text
-	msgType := larkim.MsgTypeText
-	contentPayload := ""
-
-	if content == "" {
-		card := BuildTestMessageCard("")
-		msgType = larkim.MsgTypeInteractive
-		contentPayload = card.MustJSON()
-	} else if expectedApp == "" && IsCardJSON(content) {
-		msgType = larkim.MsgTypeInteractive
-		contentPayload = content
-	} else {
-		contentObj := map[string]string{"text": content}
-		contentBytes, _ := json.Marshal(contentObj)
-		contentPayload = string(contentBytes)
-	}
-
 	body := larkim.NewCreateMessageReqBodyBuilder().
 		ReceiveId(receiveID).
-		MsgType(msgType).
-		Content(contentPayload)
+		MsgType(larkim.MsgTypeInteractive).
+		Content(content)
 	if key != "" {
 		body.Uuid(key)
 	}
@@ -1449,7 +1440,7 @@ func (s *Service) HandleMessage(ctx context.Context, ev IncomingEvent) (jobID st
 		if err := s.Employees.IsAssignable(ctx, empID); err != nil {
 			if s.Sender != nil && ev.ChatID != "" {
 				empName := s.getEmployeeDisplayName(ctx, empID)
-				card := BuildNotAssignableCard(empName, err)
+				card := BuildNotAssignableCard(FormatEmployee(empName, empID), err)
 				_ = s.Sender.Send(ctx, Reply{ChatID: ev.ChatID, Content: card.MustJSON()})
 			}
 			return "", false, err
@@ -1483,7 +1474,7 @@ func (s *Service) HandleMessage(ctx context.Context, ev IncomingEvent) (jobID st
 	}
 	if err != nil {
 		if s.Sender != nil && ev.ChatID != "" {
-			card := BuildTaskFailedCard(err, notice)
+			card := BuildTaskFailedCard(empID, s.getEmployeeDisplayName(ctx, empID), err, notice)
 			_ = s.Sender.Send(ctx, Reply{ChatID: ev.ChatID, Content: card.MustJSON()})
 		}
 		return "", false, err
@@ -1501,7 +1492,7 @@ func (s *Service) HandleMessage(ctx context.Context, ev IncomingEvent) (jobID st
 			instructionPreview = fmt.Sprintf("%s (已带入引用的上下文内容)", prompt)
 		}
 		empName := s.getEmployeeDisplayName(ctx, empID)
-		card := BuildTaskCreatedCard(jobID, empName, instructionPreview, notice)
+		card := BuildTaskCreatedCard(jobID, empID, empName, instructionPreview, notice)
 		_ = s.Sender.Send(ctx, Reply{ChatID: ev.ChatID, Content: card.MustJSON()})
 	}
 
@@ -1511,7 +1502,7 @@ func (s *Service) HandleMessage(ctx context.Context, ev IncomingEvent) (jobID st
 // getEmployeeDisplayName 获取用于对用户展示的员工名称（优先使用员工系统名称，其次使用绑定的别名，兜底才使用 empID）
 func (s *Service) getEmployeeDisplayName(ctx context.Context, empID string) string {
 	if s.Employees != nil {
-		if name := s.Employees.GetEmployeeName(ctx, empID); name != "" {
+		if name := strings.TrimSpace(s.Employees.GetEmployeeName(ctx, empID)); name != "" {
 			return name
 		}
 	}

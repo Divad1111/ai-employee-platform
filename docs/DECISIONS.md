@@ -59,14 +59,18 @@ CREATED → QUEUED → ASSIGNED → STARTING → RUNNING → SUCCESS
 |------|----------|----------|
 | FAILED | CREATED / QUEUED / ASSIGNED / STARTING / RUNNING / BLOCKED / WAITING_APPROVAL / UNKNOWN | （终态） |
 | CANCELLED | CREATED…RUNNING / BLOCKED / WAITING_APPROVAL / UNKNOWN | （终态） |
-| TIMEOUT | STARTING / RUNNING | （终态） |
-| BLOCKED | RUNNING | RUNNING / CANCELLED / FAILED |
-| WAITING_APPROVAL | RUNNING | RUNNING（批准）/ CANCELLED / FAILED |
-| UNKNOWN | RUNNING（失联/Offline） | RUNNING（恢复）/ FAILED / CANCELLED |
+| TIMEOUT | STARTING / RUNNING / BLOCKED / WAITING_APPROVAL / UNKNOWN | （终态） |
+| BLOCKED | RUNNING | RUNNING / CANCELLED / FAILED / TIMEOUT |
+| WAITING_APPROVAL | RUNNING | RUNNING（批准）/ CANCELLED / FAILED / TIMEOUT |
+| UNKNOWN | RUNNING（失联/Offline） | RUNNING（恢复）/ FAILED / CANCELLED / TIMEOUT |
 
 调度异常（配置、凭证、鉴权、上下文读取、命令下发失败）立即进入 FAILED，保存原因并释放执行占用，不自动重试。员工忙、会话排队、工作站离线或维护、资源不足属于正常等待条件，继续排队。已经入队的失败启动命令会被撤销为停止命令，保留命令序号连续性，防止重连后再次启动。
 
-说明：真正按 `timeout_sec` 停 Session 可在 M5/M6 完成；M4 保留字段与状态转换。
+工作站在上报 JOB_STARTED 后开始执行计时，包含附件下载，不包含排队或启动会话。默认不限总时长。手动任务和自动化规则可指定 `timeout_sec`，正整数表示每次执行的最长秒数，0 表示不限。自动化在创建 Job 时复制规则的时限，重新执行历史 Job 时沿用原值。
+
+连续 30 分钟没有 Agent 回复、工具调用或其他执行进展时，工作站取消任务。心跳不刷新计时。等待人工确认期间暂停无进展计时，收到答复后重新计时。显式设置的总时限仍继续计时，请示本身的有效期独立计算。长时间没有上报进展的单次工具调用也可能超时。
+
+工作站沿用 JOB_FAILED 事件，附带 `timeout_kind`（`idle` 或 `total`）和具体原因。服务端将这两种情况记为 TIMEOUT，普通工具请求超时仍按原错误处理。升级时先执行迁移 000047，再更新服务端、管理后台和工作站。旧工作站仍执行原来的 10 分钟限制。
 
 
 ### Q-07 工作结论（便于 M5）

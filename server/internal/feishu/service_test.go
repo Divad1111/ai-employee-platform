@@ -140,7 +140,7 @@ func TestBridgeCreatesJob(t *testing.T) {
 		t.Fatal(jobID, dup, err)
 	}
 	j, _ := jobSvc.Get(ctx, jobID)
-	if j.Prompt == "" || j.CreatedBy != "user-1" {
+	if j.Prompt == "" || j.CreatedBy != "user-1" || j.TimeoutSec != 0 {
 		t.Fatal(j)
 	}
 	j.Status = job.StatusSuccess
@@ -148,6 +148,11 @@ func TestBridgeCreatesJob(t *testing.T) {
 	_ = notify.OnJobTerminal(ctx, j)
 	if len(sender.Sent) < 2 {
 		t.Fatal("缺少即时确认或终态回执", sender.Sent)
+	}
+	for _, reply := range sender.Sent {
+		if !strings.Contains(reply.Content, "执行员工 A("+e.ID+")") {
+			t.Fatal(reply.Content)
+		}
 	}
 }
 
@@ -262,7 +267,7 @@ func TestQuotedMessageContextInjection(t *testing.T) {
 		t.Fatalf("透传工作站的 prompt 依然残留 @ 标记:\n%s", actualPrompt)
 	}
 
-	// 验证回复到飞书用户的即时确认使用了消息卡片，并使用员工姓名而非 ID
+	// 即时确认卡片应同时展示执行员工的姓名与 ID。
 	if len(sender.Sent) == 0 {
 		t.Fatal("未发送飞书确认消息")
 	}
@@ -270,8 +275,8 @@ func TestQuotedMessageContextInjection(t *testing.T) {
 	if !feishu.IsCardJSON(ackMsg) {
 		t.Fatalf("飞书确认回复应为消息卡片 JSON: %s", ackMsg)
 	}
-	if !strings.Contains(ackMsg, "AI员工") || strings.Contains(ackMsg, "EMP-100") {
-		t.Fatalf("飞书确认回复中未正确展示员工姓名或残留了 EMP- ID: %s", ackMsg)
+	if !strings.Contains(ackMsg, "执行员工 AI员工(EMP-100)") {
+		t.Fatalf("飞书确认回复未按姓名(ID)展示执行员工: %s", ackMsg)
 	}
 	if !strings.Contains(ackMsg, "把这个类容写入helloworld.txt中") {
 		t.Fatalf("飞书确认回复内容不符合预期: %s", ackMsg)

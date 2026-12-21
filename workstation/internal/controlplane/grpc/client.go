@@ -25,7 +25,7 @@ type Client struct {
 
 // Dial 使用本地身份主动连接 Control Plane。
 func Dial(ctx context.Context, endpoint string, b *identity.Bundle) (*Client, error) {
-	if len(b.CertPEM) == 0 || len(b.KeyPEM) == 0 || len(b.CAPEM) == 0 {
+	if b == nil || len(b.CertPEM) == 0 || len(b.KeyPEM) == 0 || len(b.CAPEM) == 0 {
 		return nil, fmt.Errorf("本地身份不完整，请先 aew register")
 	}
 	cert, err := tls.X509KeyPair(b.CertPEM, b.KeyPEM)
@@ -36,48 +36,20 @@ func Dial(ctx context.Context, endpoint string, b *identity.Bundle) (*Client, er
 	if !pool.AppendCertsFromPEM(b.CAPEM) {
 		return nil, fmt.Errorf("解析 CA 失败")
 	}
-	host := endpoint
-	if h, _, err := net.SplitHostPort(endpoint); err == nil {
-		host = h
+	host, port, err := net.SplitHostPort(endpoint)
+	if err != nil || host == "" || port == "" {
+		return nil, fmt.Errorf("gRPC 地址需要主机名或 IP 和端口")
 	}
 	tlsCfg := &tls.Config{
-		MinVersion:         tls.VersionTLS13,
-		Certificates:       []tls.Certificate{cert},
-		InsecureSkipVerify: true,
-		VerifyPeerCertificate: func(rawCerts [][]byte, _ [][]*x509.Certificate) error {
-			if len(rawCerts) == 0 {
-				return fmt.Errorf("缺少服务端证书")
-			}
-			serverCert, err := x509.ParseCertificate(rawCerts[0])
-			if err != nil {
-				return fmt.Errorf("解析服务端证书失败: %w", err)
-			}
-			opts := x509.VerifyOptions{
-				Roots:         pool,
-				CurrentTime:   time.Now(),
-				Intermediates: x509.NewCertPool(),
-			}
-			for i := 1; i < len(rawCerts); i++ {
-				if intermediate, err := x509.ParseCertificate(rawCerts[i]); err == nil {
-					opts.Intermediates.AddCert(intermediate)
-				}
-			}
-			optsWithDNS := opts
-			optsWithDNS.DNSName = host
-			if _, err := serverCert.Verify(optsWithDNS); err == nil {
-				return nil
-			}
-			if _, err := serverCert.Verify(opts); err != nil {
-				return fmt.Errorf("服务端证书不受信任或已过期: %w", err)
-			}
-			if serverCert.Subject.CommonName != "control-plane" && serverCert.Subject.CommonName != host {
-				return fmt.Errorf("服务端身份不符: %s", serverCert.Subject.CommonName)
-			}
-			return nil
-		},
+		MinVersion:   tls.VersionTLS13,
+		Certificates: []tls.Certificate{cert},
+		RootCAs:      pool,
+		// ServerName enables the standard certificate chain and SAN verification.
+		// The control plane certificate is issued with the endpoint hostname/IP as a SAN.
+		ServerName: host,
 	}
 	creds := credentials.NewTLS(tlsCfg)
-	conn, err := grpc.DialContext(ctx, endpoint, grpc.WithTransportCredentials(creds), grpc.WithBlock())
+	conn, err := grpc.DialContext(ctx, endpoint, grpc.WithTransportCredentials(creds), grpc.WithBlock(), grpc.WithReturnConnectionError())
 	if err != nil {
 		return nil, err
 	}

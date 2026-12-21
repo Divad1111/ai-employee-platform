@@ -60,6 +60,6 @@ func (s *appServerSession) handleUserInput(msg rpcMsg) {
 		s.mu.Unlock()
 	}
 	if err := s.write(map[string]any{"id": msg.ID, "result": map[string]any{"answers": answers}}); err != nil {
-		s.failWaiters("无法将玩家选择返回 Codex：" + err.Error())
+		s.disconnect("无法将玩家选择返回 Codex：" + err.Error())
 	}
 }

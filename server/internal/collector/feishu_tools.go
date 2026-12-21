@@ -68,10 +68,12 @@ func (s *Service) executeFeishu(ctx context.Context, c *mcpserver.Caller, name s
 		if id == "" {
 			return nil, errors.New("请指定收件人 open_id 或 chat_id")
 		}
-		msgType := "text"
-		var content any = map[string]any{"text": text(a, "text")}
-		if name == "send_feishu_card" {
-			msgType = "interactive"
+		msgType := "interactive"
+		var content any
+		switch name {
+		case "send_feishu_message", "send_feishu_group_message":
+			content = feishu.BuildMessageCard("工作消息", text(a, "text"))
+		case "send_feishu_card":
 			card := feishu.NewMarkdownCard(text(a, "title"), feishu.CardTemplateBlue, text(a, "content"), "")
 			if target := text(a, "button_url"); target != "" {
 				u, err := url.Parse(target)
@@ -85,8 +87,7 @@ func (s *Service) executeFeishu(ctx context.Context, c *mcpserver.Caller, name s
 				})
 			}
 			content = card
-		}
-		if name == "send_feishu_image" || name == "send_feishu_file" {
+		case "send_feishu_image", "send_feishu_file":
 			uploaded, err := s.uploadMedia(ctx, owner, identity, name, a)
 			if err != nil {
 				return nil, err
@@ -102,8 +103,8 @@ func (s *Service) executeFeishu(ctx context.Context, c *mcpserver.Caller, name s
 		payload, _ := json.Marshal(content)
 		return f("POST", "/open-apis/im/v1/messages", url.Values{"receive_id_type": {kind}}, map[string]any{"receive_id": id, "msg_type": msgType, "content": string(payload), "uuid": randomID()[:32]})
 	case "reply_feishu_message":
-		content, _ := json.Marshal(map[string]string{"text": text(a, "text")})
-		return f("POST", "/open-apis/im/v1/messages/"+text(a, "message_id")+"/reply", nil, map[string]any{"msg_type": "text", "content": string(content), "uuid": randomID()[:32]})
+		card := feishu.BuildMessageCard("消息回复", text(a, "text"))
+		return f("POST", "/open-apis/im/v1/messages/"+text(a, "message_id")+"/reply", nil, map[string]any{"msg_type": "interactive", "content": card.MustJSON(), "uuid": randomID()[:32]})
 	case "search_feishu_user":
 		if text(a, "emails") != "" || text(a, "mobiles") != "" {
 			return f("POST", "/open-apis/contact/v3/users/batch_get_id", userQ, map[string]any{"emails": stringsOf(a["emails"]), "mobiles": stringsOf(a["mobiles"]), "include_resigned": false})

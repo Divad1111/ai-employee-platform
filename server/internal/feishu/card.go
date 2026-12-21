@@ -79,13 +79,17 @@ func (c *Card) MustJSON() string {
 	return s
 }
 
-// IsCardJSON 判断给定文本是否为飞书消息卡片的 JSON 字符串
+// IsCardJSON 只识别新发的 2.0 卡片，避免把带 schema 字段的普通正文当成卡片。
 func IsCardJSON(str string) bool {
 	str = strings.TrimSpace(str)
-	if !strings.HasPrefix(str, "{") || !strings.HasSuffix(str, "}") {
-		return false
+	var card struct {
+		Schema string `json:"schema"`
+		Body   struct {
+			Elements []json.RawMessage `json:"elements"`
+		} `json:"body"`
 	}
-	return strings.Contains(str, `"elements"`) || strings.Contains(str, `"schema"`)
+	return strings.HasPrefix(str, "{") && json.Unmarshal([]byte(str), &card) == nil &&
+		card.Schema == "2.0" && len(card.Body.Elements) > 0
 }
 
 // NewCard 为新发的卡片统一使用 2.0 结构。状态与副标题不参与 Markdown 解析。
@@ -183,6 +187,11 @@ func NewMarkdownCard(title string, template CardTemplate, content, footer string
 	}
 	card.Footer(footer)
 	return card
+}
+
+// BuildMessageCard 将普通消息作为 Markdown 正文，即使内容是 JSON 也不会创建交互组件。
+func BuildMessageCard(title, content string) *Card {
+	return NewMarkdownCard(title, CardTemplateBlue, content, "发送时间 · "+FormatCardTime(time.Now()))
 }
 
 // BuildGuideCard 构建未识别数字员工时的使用指引卡片（兼容旧调用）。

@@ -7,7 +7,7 @@ services:
     cpus: ${AIE_POSTGRES_CPUS:-2}
     mem_limit: ${AIE_POSTGRES_MEMORY:-1g}
     pids_limit: 256
-    image: ${AIE_POSTGRES_IMAGE:-postgres:16-alpine}
+    image: ${AIE_POSTGRES_IMAGE:-postgres:16-alpine@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93}
     container_name: aie-postgres
     restart: unless-stopped
     environment:
@@ -25,7 +25,7 @@ services:
 
   # 初始化宿主机数据目录权限（适配 Linux / 群晖 DSM 挂载权限）
   init-data:
-    image: ${AIE_INIT_IMAGE:-busybox:1.37.0}
+    image: ${AIE_INIT_IMAGE:-busybox:1.37.0@sha256:5b0da975d434fb4475a57a353c505122dffbe8b066b7414a3a4391e20bc41028}
     container_name: aie-init-data
     restart: "no"
     command: >
@@ -81,6 +81,10 @@ services:
       AIE_BACKUP_PREVIOUS_KEY: "${AIE_BACKUP_PREVIOUS_KEY:-}"
       AIE_SETUP_TOKEN: "${AIE_SETUP_TOKEN:?请配置随机部署初始化密钥}"
       AIE_TRUSTED_PROXIES: "${AIE_TRUSTED_PROXIES:-172.30.20.10/32}"
+      AIE_GRPC_BIND_IP: "${AIE_GRPC_BIND_IP:-127.0.0.1}"
+      AIE_GRPC_LOCAL_GATEWAY: "172.30.20.1"
+      AIE_GRPC_CERT_HOST: "${AIE_GRPC_CERT_HOST:-}"
+      AIE_GRPC_ALLOWED_CIDRS: "${AIE_GRPC_ALLOWED_CIDRS:-}"
       AIE_SOFTWARE_ALLOWED_HOSTS: "${AIE_SOFTWARE_ALLOWED_HOSTS:-api.github.com,github.com,release-assets.githubusercontent.com,objects.githubusercontent.com}"
       AIE_SOFTWARE_SIGNING_KEY: "${AIE_SOFTWARE_SIGNING_KEY:-}"
       AIE_SEED_DEMO: "${AIE_SEED_DEMO:-0}"
@@ -118,7 +122,7 @@ services:
     cpus: ${AIE_GATEWAY_CPUS:-1}
     mem_limit: ${AIE_GATEWAY_MEMORY:-256m}
     pids_limit: 128
-    image: ${AIE_GATEWAY_IMAGE:-caddy:2-alpine}
+    image: ${AIE_GATEWAY_IMAGE:-caddy:2-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0}
     profiles: [public]
     restart: unless-stopped
     environment:
@@ -148,6 +152,7 @@ networks:
     ipam:
       config:
         - subnet: 172.30.20.0/24
+          gateway: 172.30.20.1
 
 volumes:
   gateway_data:

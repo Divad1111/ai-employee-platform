@@ -81,6 +81,9 @@ func (s *Service) Get(ctx context.Context, id string) (*Automation, error) {
 // Create 创建规则；webhook 类型自动生成 path_token 与密钥。
 // 返回 webhookSecrets 仅创建时可见（hmac_secret / bearer_token）。
 func (s *Service) Create(ctx context.Context, in CreateInput, actorID string) (*Automation, map[string]string, error) {
+	if err := job.ValidateTimeoutSec(in.TimeoutSec); err != nil {
+		return nil, nil, fmt.Errorf("%w: %v", ErrInvalidInput, err)
+	}
 	if in.Name == "" || in.TriggerType == "" {
 		return nil, nil, ErrInvalidInput
 	}
@@ -107,6 +110,7 @@ func (s *Service) Create(ctx context.Context, in CreateInput, actorID string) (*
 		Prompt:       in.Prompt,
 		Timezone:     tz,
 		NotifyChatID: in.NotifyChatID,
+		TimeoutSec:   in.TimeoutSec,
 		CreatedBy:    actorID,
 		CreatedAt:    now,
 		UpdatedAt:    now,
@@ -186,6 +190,12 @@ func (s *Service) Update(ctx context.Context, id string, in UpdateInput, actorID
 	a, err := s.Store.Get(ctx, id)
 	if err != nil {
 		return nil, err
+	}
+	if in.TimeoutSec != nil {
+		if err := job.ValidateTimeoutSec(*in.TimeoutSec); err != nil {
+			return nil, fmt.Errorf("%w: %v", ErrInvalidInput, err)
+		}
+		a.TimeoutSec = *in.TimeoutSec
 	}
 	if in.Name != nil {
 		a.Name = *in.Name
@@ -488,7 +498,8 @@ func (s *Service) Fire(ctx context.Context, req FireRequest, actorID, ip string)
 		"automation_id": a.ID, "run_id": run.ID, "source": req.TriggerSource,
 		"target_type": "automation", "target_id": a.ID,
 	}
-	s.notifyEvent(ctx, "automation.trigger", "success", actorID, ip, notifyChat, meta, feishu.TaskNotice{Rule: a.Name, Source: req.TriggerSource, Status: "TRIGGERED"})
+	notice := feishu.TaskNotice{Rule: a.Name, Source: req.TriggerSource, EmployeeID: empID, Status: "TRIGGERED"}
+	s.notifyEvent(ctx, "automation.trigger", "success", actorID, ip, notifyChat, meta, notice)
 
 	if s.Jobs == nil {
 		run.Status = RunFailed
@@ -518,7 +529,8 @@ func (s *Service) Fire(ctx context.Context, req FireRequest, actorID, ip string)
 			fin := time.Now().UTC()
 			run.FinishedAt = &fin
 			_ = s.Store.SaveRun(ctx, run)
-			s.notifyEvent(ctx, "automation.job_created", "failed", createdBy, ip, notifyChat, meta, feishu.TaskNotice{Rule: a.Name, Source: req.TriggerSource, Status: "CREATE_FAILED", Summary: run.Error})
+			notice.Status, notice.Summary = "CREATE_FAILED", run.Error
+			s.notifyEvent(ctx, "automation.job_created", "failed", createdBy, ip, notifyChat, meta, notice)
 			return run, nil, errors.New(run.Error)
 		}
 	}
@@ -536,6 +548,7 @@ func (s *Service) Fire(ctx context.Context, req FireRequest, actorID, ip string)
 
 	j, _, err := s.Jobs.Create(ctx, job.CreateInput{
 		EmployeeID:     empID,
+		TimeoutSec:     a.TimeoutSec,
 		Prompt:         prompt,
 		IdempotencyKey: idem,
 		CreatedBy:      createdBy,
@@ -547,7 +560,8 @@ func (s *Service) Fire(ctx context.Context, req FireRequest, actorID, ip string)
 		fin := time.Now().UTC()
 		run.FinishedAt = &fin
 		_ = s.Store.SaveRun(ctx, run)
-		s.notifyEvent(ctx, "automation.job_created", "failed", actorID, ip, notifyChat, meta, feishu.TaskNotice{Rule: a.Name, Source: req.TriggerSource, Status: "CREATE_FAILED", Summary: err.Error()})
+		notice.Status, notice.Summary = "CREATE_FAILED", run.Error
+		s.notifyEvent(ctx, "automation.job_created", "failed", actorID, ip, notifyChat, meta, notice)
 		return run, nil, err
 	}
 
@@ -560,7 +574,8 @@ func (s *Service) Fire(ctx context.Context, req FireRequest, actorID, ip string)
 	}
 	meta["job_id"] = j.ID
 	meta["employee_id"] = empID
-	s.notifyEvent(ctx, "automation.job_created", "success", actorID, ip, notifyChat, meta, feishu.TaskNotice{Rule: a.Name, Source: req.TriggerSource, Status: "CREATED", JobID: j.ID, Employee: empID})
+	notice.Status, notice.JobID = "CREATED", j.ID
+	s.notifyEvent(ctx, "automation.job_created", "success", actorID, ip, notifyChat, meta, notice)
 
 	// A manual run must not consume this minute's scheduled occurrence.
 	if req.TriggerSource != SourceManual {
@@ -672,11 +687,14 @@ func (s *Service) NotifyTerminal(ctx context.Context, j *job.Job, summary string
 		chat = s.resolveNotifyChat(j.EmployeeID, "")
 	}
 
-	fin := time.Now().UTC()
+	fin := j.CompletedAt
+	if fin.IsZero() {
+		fin = time.Now().UTC()
+	}
 	run.FinishedAt = &fin
-	notice := feishu.TaskNotice{
+	notice := feishu.TaskNotice{Recovered: j.Recovered,
 		Rule: name, Source: run.TriggerSource, JobID: j.ID, Status: j.Status, Summary: summary,
-		StartedAt: j.StartedAt, CompletedAt: j.CompletedAt,
+		EmployeeID: j.EmployeeID, StartedAt: j.StartedAt, CompletedAt: j.CompletedAt,
 	}
 	var delivered string
 	action := "automation.job_success"
@@ -702,9 +720,16 @@ func (s *Service) NotifyTerminal(ctx context.Context, j *job.Job, summary string
 				}
 			}
 		}
-	case job.StatusFailed, job.StatusCancelled, job.StatusTimeout:
+	case job.StatusFailed, job.StatusCancelled, job.StatusTimeout, job.StatusBlocked:
 		run.Status = RunFailed
 		run.Error = j.Status + ": " + j.Result
+		if j.Status == job.StatusBlocked {
+			run.Status = RunBlocked
+		}
+		if j.Status == job.StatusTimeout {
+			run.Status = RunTimeout
+			run.Error = summary
+		}
 		_ = s.Store.SaveRun(ctx, run)
 		if a != nil && a.TriggerType == TriggerCalendar {
 			notice.ChainStopped = true

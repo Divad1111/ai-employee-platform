@@ -10,6 +10,21 @@ import (
 	"github.com/ai-employee-platform/workstation/internal/acp"
 )
 
+func TestPrivateOutputRefreshesProgressWithoutForwardingContent(t *testing.T) {
+	s := newAppServerSession("session", "unused", t.TempDir(), "")
+	for _, method := range []string{"item/agentMessage/delta", "item/commandExecution/outputDelta", "item/mcpToolCall/progress"} {
+		notify(s, method, map[string]any{"itemId": "output", "delta": "private output", "message": "tool progress"})
+		select {
+		case ev := <-s.Events():
+			if ev.Type != "agent_progress" || len(ev.Payload) != 0 {
+				t.Fatal(method, ev)
+			}
+		default:
+			t.Fatal("missing progress for", method)
+		}
+	}
+}
+
 func TestJobRequiresCompletedTurnAndFinalResult(t *testing.T) {
 	for _, test := range []struct {
 		status, final string

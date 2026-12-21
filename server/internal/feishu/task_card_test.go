@@ -8,6 +8,20 @@ import (
 	"github.com/ai-employee-platform/server/internal/feishu"
 )
 
+func TestFormatEmployee(t *testing.T) {
+	for _, tc := range []struct{ name, id, want string }{
+		{" 小智 ", " EMP-1 ", "小智(EMP-1)"},
+		{"EMP-1", "EMP-1", "EMP-1"},
+		{"", "EMP-1", "EMP-1"},
+		{"小智", "", "小智"},
+		{"", "", ""},
+	} {
+		if got := feishu.FormatEmployee(tc.name, tc.id); got != tc.want {
+			t.Errorf("FormatEmployee(%q, %q) = %q, want %q", tc.name, tc.id, got, tc.want)
+		}
+	}
+}
+
 func TestTaskNoticeStatesAndLongResult(t *testing.T) {
 	for _, tc := range []struct{ status, label, color string }{
 		{"TIMEOUT", "已超时", "orange"},

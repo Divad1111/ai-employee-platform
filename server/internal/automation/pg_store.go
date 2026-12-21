@@ -23,15 +23,15 @@ func (p *PostgresStore) Save(ctx context.Context, a *Automation) error {
 		cfg = json.RawMessage(`{}`)
 	}
 	_, err := p.db.ExecContext(ctx, `
-INSERT INTO automations (id, name, trigger_type, enabled, employee_id, prompt, timezone, notify_chat_id, trigger_config, last_fired_at, created_by, created_at, updated_at)
-VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
+INSERT INTO automations (id, name, trigger_type, enabled, employee_id, prompt, timezone, notify_chat_id, trigger_config, last_fired_at, created_by, created_at, updated_at, timeout_sec)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
 ON CONFLICT (id) DO UPDATE SET
   name=EXCLUDED.name, enabled=EXCLUDED.enabled, employee_id=EXCLUDED.employee_id,
   prompt=EXCLUDED.prompt, timezone=EXCLUDED.timezone, notify_chat_id=EXCLUDED.notify_chat_id,
   trigger_config=EXCLUDED.trigger_config, last_fired_at=EXCLUDED.last_fired_at,
-  updated_at=EXCLUDED.updated_at`,
+  updated_at=EXCLUDED.updated_at, timeout_sec=EXCLUDED.timeout_sec`,
 		a.ID, a.Name, a.TriggerType, a.Enabled, a.EmployeeID, a.Prompt, a.Timezone, a.NotifyChatID,
-		[]byte(cfg), a.LastFiredAt, a.CreatedBy, a.CreatedAt, a.UpdatedAt,
+		[]byte(cfg), a.LastFiredAt, a.CreatedBy, a.CreatedAt, a.UpdatedAt, a.TimeoutSec,
 	)
 	return err
 }
@@ -41,7 +41,7 @@ func scanAuto(row interface{ Scan(dest ...any) error }) (*Automation, error) {
 	var cfg []byte
 	var last sql.NullTime
 	err := row.Scan(&a.ID, &a.Name, &a.TriggerType, &a.Enabled, &a.EmployeeID, &a.Prompt, &a.Timezone,
-		&a.NotifyChatID, &cfg, &last, &a.CreatedBy, &a.CreatedAt, &a.UpdatedAt)
+		&a.NotifyChatID, &cfg, &last, &a.CreatedBy, &a.CreatedAt, &a.UpdatedAt, &a.TimeoutSec)
 	if err != nil {
 		return nil, err
 	}
@@ -53,7 +53,7 @@ func scanAuto(row interface{ Scan(dest ...any) error }) (*Automation, error) {
 	return &a, nil
 }
 
-const autoCols = `id, name, trigger_type, enabled, employee_id, prompt, timezone, notify_chat_id, trigger_config, last_fired_at, created_by, created_at, updated_at`
+const autoCols = `id, name, trigger_type, enabled, employee_id, prompt, timezone, notify_chat_id, trigger_config, last_fired_at, created_by, created_at, updated_at, timeout_sec`
 
 func (p *PostgresStore) Get(ctx context.Context, id string) (*Automation, error) {
 	row := p.db.QueryRowContext(ctx, `SELECT `+autoCols+` FROM automations WHERE id=$1`, id)

@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/ai-employee-platform/workstation/internal/acp"
 	"github.com/ai-employee-platform/workstation/internal/platform"
@@ -27,6 +28,7 @@ const (
 	JobRunning   = "RUNNING"
 	JobSuccess   = "SUCCESS"
 	JobFailed    = "FAILED"
+	JobTimedOut  = "TIMEOUT"
 	JobUnknown   = "UNKNOWN"
 	SessStarting = "STARTING"
 	SessReady    = "READY"
@@ -357,6 +359,7 @@ func (m *Managers) RunJobWithEvents(ctx context.Context, jobID, employeeID, sess
 	cb := m.inquiryCallback
 	m.mu.Unlock()
 
+	progress, _ := ctx.Value(progressKey{}).(*progressTimer)
 	if cb != nil {
 		if setter, ok := agent.(interface{ SetInquiryHandler(acp.InquiryHandler) }); ok {
 			inquiryCtx, cancelInquiries := context.WithCancel(ctx)
@@ -370,6 +373,8 @@ func (m *Managers) RunJobWithEvents(ctx context.Context, jobID, employeeID, sess
 				case <-inquiryCtx.Done():
 					return "", inquiryCtx.Err()
 				}
+				resume := progress.pause()
+				defer resume()
 				return cb(inquiryCtx, jobID, employeeID, inq)
 			})
 			defer setter.SetInquiryHandler(nil)
@@ -397,12 +402,21 @@ func (m *Managers) RunJobWithEvents(ctx context.Context, jobID, employeeID, sess
 
 	streamDone := make(chan struct{})
 	streamExited := make(chan struct{})
-	if onOutput != nil || onActivity != nil {
+	if onOutput != nil || onActivity != nil || progress != nil {
 		var events <-chan acp.Event
 		if source, ok := agent.(interface{ Events() <-chan acp.Event }); ok {
 			events = source.Events()
 		}
+		observer, _ := ctx.Value(progressObserverKey{}).(func(time.Time))
+		var checkpoint time.Time
 		forward := func(ev acp.Event) {
+			if ev.Type == "agent_progress" || (ev.Type == "assistant_delta" || ev.Type == "agent_activity") && len(ev.Payload) > 0 {
+				progress.progress()
+				if observer != nil && time.Since(checkpoint) >= 10*time.Second {
+					checkpoint = time.Now()
+					observer(checkpoint)
+				}
+			}
 			if ev.Type == "assistant_delta" && len(ev.Payload) > 0 {
 				if onOutput != nil {
 					onOutput(string(ev.Payload))
@@ -445,6 +459,7 @@ func (m *Managers) RunJobWithEvents(ctx context.Context, jobID, employeeID, sess
 		close(streamExited)
 	}
 	reply, err := agent.Send(ctx, []byte(prompt))
+	timeout, _ := context.Cause(ctx).(*JobTimeout)
 	close(streamDone)
 	<-streamExited
 
@@ -483,10 +498,17 @@ func (m *Managers) RunJobWithEvents(ctx context.Context, jobID, employeeID, sess
 	// A cancelled/stopped turn can finish after StopSession, or after a new
 	// session with the same ID starts. Only this still-active instance may
 	// transition back to READY; late completion must not resurrect it.
-	if m.sessions[sessionID] == session && session.Status == SessBusy && m.agentSess[sessionID] != nil {
+	if timeout == nil && m.sessions[sessionID] == session && session.Status == SessBusy && m.agentSess[sessionID] != nil {
 		session.Status = SessReady
 	}
 	m.mu.Unlock()
+	if timeout != nil {
+		stopCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = m.stopSession(stopCtx, sessionID, session)
+		m.setJob(jobID, JobTimedOut)
+		return j, reply, timeout
+	}
 	if err != nil {
 		m.setJob(jobID, JobFailed)
 		return j, reply, err
@@ -542,8 +564,17 @@ func (m *Managers) MarkUnknown(sessionID, jobID string) {
 
 // StopSession 停止并释放 Workspace 锁。
 func (m *Managers) StopSession(ctx context.Context, sessionID string) error {
+	return m.stopSession(ctx, sessionID, nil)
+}
+
+// 超时回收只作用于执行本次任务的会话，避免误停同 ID 的新会话。
+func (m *Managers) stopSession(ctx context.Context, sessionID string, expected *Session) error {
 	m.mu.Lock()
 	s, ok := m.sessions[sessionID]
+	if expected != nil && s != expected {
+		m.mu.Unlock()
+		return ErrNotFound
+	}
 	agent := m.agentSess[sessionID]
 	delete(m.agentSess, sessionID)
 	if ok {

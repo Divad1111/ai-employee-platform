@@ -30,6 +30,7 @@ type Conversation struct {
 	CardMessageID   string    `json:"card_message_id,omitempty"`
 	CardExpired     bool      `json:"-"`
 	Status          string    `json:"status"`
+	Recovered       bool      `json:"-"`
 	StatusReason    string    `json:"status_reason,omitempty"` // 渲染时从任务时间线读取，不单独持久化。
 	CreatedAt       time.Time `json:"created_at"`
 	UpdatedAt       time.Time `json:"updated_at"`
@@ -467,7 +468,7 @@ func orderedDelta(deltas map[uint64]string) string {
 
 func isTerminal(status string) bool {
 	switch status {
-	case "SUCCESS", "FAILED", "CANCELLED", "TIMEOUT":
+	case "SUCCESS", "FAILED", "CANCELLED", "TIMEOUT", "BLOCKED":
 		return true
 	default:
 		return false

@@ -22,9 +22,10 @@ func (s *Service) loadCardJobState(ctx context.Context, c *Conversation) (*job.J
 		c.Status = j.Status
 	}
 	c.StatusReason = ""
+	c.Recovered = j.Recovered
 	waiting := c.Status == job.StatusCreated || c.Status == job.StatusQueued
 	failed := c.Status == job.StatusFailed || c.Status == job.StatusTimeout
-	if !waiting && !failed {
+	if !waiting && !failed && c.Status != job.StatusBlocked && c.Status != job.StatusSuccess {
 		return j, nil
 	}
 	events, err := s.Jobs.ListEvents(ctx, j.ID)
@@ -39,8 +40,14 @@ func (s *Service) loadCardJobState(ctx context.Context, c *Conversation) (*job.J
 		if waiting && event.EventType != "SCHEDULING_BLOCKED" {
 			continue
 		}
-		if failed && (event.EventType != "STATUS" || event.Payload["to"] != c.Status) {
+		if !waiting && (event.EventType != "STATUS" || event.Payload["to"] != c.Status) {
 			continue
+		}
+		if !waiting {
+			c.Recovered = event.Payload["recovered"] == "true"
+		}
+		if !waiting && !failed {
+			break
 		}
 		c.StatusReason = strings.TrimSpace(event.Payload["error"])
 		if c.StatusReason == "" {

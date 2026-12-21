@@ -470,6 +470,11 @@ func (s *StdioSession) readLoop(stdout io.Reader) {
 					case s.events <- Event{Type: "assistant_delta", Payload: []byte(userText)}:
 					default:
 					}
+				} else if text != "" {
+					select {
+					case s.events <- Event{Type: "agent_progress"}:
+					default:
+					}
 				}
 				if activity := extractUserFacingActivity(msg.Params); activity != "" {
 					select {

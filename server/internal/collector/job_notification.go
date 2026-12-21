@@ -19,7 +19,7 @@ import (
 type JobNotifier struct {
 	Accounts *Service
 	GetJob   func(context.Context, string) (*job.Job, error)
-	SendText func(ctx context.Context, owner, appID, openID, body, key string) (string, error)
+	SendCard func(ctx context.Context, owner, appID, openID, body, key string) (string, error)
 	Audit    func(ctx context.Context, owner, result string, metadata map[string]string)
 }
 
@@ -196,7 +196,7 @@ func (n *JobNotifier) Send(ctx context.Context, c *mcpserver.Caller, args map[st
 	if rev != "" {
 		body = "SVN r" + rev + "\n" + body
 	}
-	id, err := n.SendText(ctx, g.Owner, account.AppID, account.OpenID, body, key[:32])
+	id, err := n.SendCard(ctx, g.Owner, account.AppID, account.OpenID, body, key[:32])
 	if err != nil {
 		return nil, err
 	}

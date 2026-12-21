@@ -628,7 +628,7 @@
   },
   {
     "name": "send_feishu_message",
-    "description": "私聊发送飞书文本，需确认。可用平台登录用户名查找收件人，优先个人绑定，其次同应用的采集器授权。",
+    "description": "私聊发送飞书卡片 2.0，text 为 Markdown 正文，需确认。可用平台登录用户名查找收件人，优先个人绑定，其次同应用的采集器授权。",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -672,7 +672,7 @@
   },
   {
     "name": "send_feishu_card",
-    "description": "发送飞书交互卡片（标题+正文，可选跳转按钮）。可私聊或群聊。需二次确认。",
+    "description": "发送飞书交互卡片 2.0（标题+正文，可选跳转按钮）。可私聊或群聊。需二次确认。",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -725,7 +725,7 @@
   },
   {
     "name": "send_feishu_group_message",
-    "description": "向指定群 chat_id 发送文本（应用机器人需在群内）。需二次确认。",
+    "description": "向指定群 chat_id 发送飞书卡片 2.0，text 为 Markdown 正文（应用机器人需在群内）。需二次确认。",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -763,7 +763,7 @@
   },
   {
     "name": "reply_feishu_message",
-    "description": "回复某条飞书消息（话题/线程）。需二次确认。",
+    "description": "使用飞书卡片 2.0 回复某条消息（话题/线程），text 为 Markdown 正文。需二次确认。",
     "inputSchema": {
       "type": "object",
       "properties": {

@@ -1,0 +1,84 @@
+.kg-tabs, .kg-identity, .kg-identity h1, .kg-tools, .kg-doc,
+.kg-footer, .kg-footer > span, .kg-panel .kg-switch, .kg-panel h2 {
+  display: flex;
+  align-items: center;
+}
+.kg-tabs {
+  gap: clamp(1rem, 3vw, 2.6rem);
+  overflow-x: auto;
+  border-bottom: 1px solid var(--border-subtle);
+  margin-bottom: 1.5rem;
+}
+.kg-tabs button, .kg-panel .kg-switch {
+  color: var(--text-secondary);
+  background: transparent;
+  box-shadow: none;
+  border: 0;
+  border-radius: 0;
+  padding: 0;
+  white-space: nowrap;
+  font-size: .95rem;
+}
+.kg-tabs button {
+  padding: .65rem .15rem 1rem;
+  border-bottom: 3px solid transparent;
+}
+.kg-tabs button:hover, .kg-tabs button[aria-current] {
+  color: var(--brand-700);
+  background: transparent;
+  transform: none;
+}
+.kg-tabs button[aria-current] { border-color: var(--brand-500); }
+.kg-header { margin-bottom: 1rem; }
+.kg-back { font-size: .86rem; }
+.kg-identity { gap: 1rem; margin-top: 1.15rem; overflow-wrap: anywhere; }
+.kg-identity > svg {
+  padding: .55rem;
+  background: var(--brand-100);
+  color: var(--brand-600);
+  border-radius: 15px;
+  flex: none;
+}
+.kg-identity h1 { gap: .8rem; flex-wrap: wrap; margin-bottom: .22rem; }
+.kg-identity code, .kg-doc code, .kg-history code { color: var(--text-muted); font: .85rem var(--font-mono); }
+.kg-panel { padding: clamp(1rem, 2.2vw, 2rem); }
+.kg-panel .panel-header h2 { font-size: 1.32rem; gap: .8rem; flex-wrap: wrap; }
+.kg-panel .panel-header p { margin-top: .6rem; font-size: .93rem; line-height: 1.6; }
+.kg-source { color: var(--text-secondary); background: #f1f5f9; padding: .25rem .7rem; border-radius: 20px; font-size: .84rem; font-weight: 500; }
+.kg-tools, .kg-footer { flex-wrap: wrap; gap: 1rem; }
+.kg-tools { margin: 1.55rem 0 1.15rem; }
+.kg-search { position: relative; margin-right: auto; width: min(100%, 26rem); }
+.kg-search svg { position: absolute; left: .85rem; top: 50%; transform: translateY(-50%); color: var(--text-muted); }
+.kg-panel .kg-search input { width: 100%; padding: .68rem 1rem .68rem 2.5rem; }
+.kg-tools strong { color: var(--brand-700); font-size: .92rem; }
+.kg-panel .kg-switch { gap: .55rem; font-weight: 500; }
+.kg-switch span { background: #cbd5e1; border-radius: 20px; width: 38px; height: 22px; padding: 3px; }
+.kg-switch span::after { display: block; content: ''; width: 16px; height: 16px; border-radius: 50%; background: white; transition: transform .15s; }
+.kg-switch[aria-checked=true] span { background: var(--brand-600); }
+.kg-switch[aria-checked=true] span::after { transform: translateX(16px); }
+.kg-panel .kg-table th { font-size: .9rem; color: var(--text-primary); }
+.kg-table :is(th,td):not(:first-child) { width: 15%; text-align: center; }
+.kg-table td > svg { vertical-align: middle; color: var(--text-muted); }
+.kg-doc { gap: .9rem; cursor: pointer; padding-block: .2rem; }
+.kg-doc > svg { color: var(--brand-600); flex: none; }
+.kg-doc b { font-size: .96rem; color: var(--text-primary); }
+.kg-doc code { display: block; margin-top: .32rem; overflow-wrap: anywhere; }
+.kg-read { color: var(--brand-600); font-weight: 600; font-size: 1.25rem; }
+.kg-table input[type=checkbox] { width: 20px; height: 20px; cursor: pointer; accent-color: var(--brand-600); vertical-align: middle; margin: 0; }
+.kg-panel .kg-table .kg-selected { background: #f0fdf8; }
+.kg-panel .kg-table .kg-selected:hover { background: #e4f9f1; }
+.kg-footer { border-top: 1px solid var(--border-subtle); margin-top: 1.7rem; padding-top: 1.35rem; }
+.kg-footer > span { gap: .5rem; margin-right: auto; color: var(--text-muted); font-size: .88rem; }
+.kg-footer > span svg { color: var(--brand-600); flex: none; }
+.kg-footer button { min-width: 6rem; padding: .65rem 1.25rem; }
+.kg-warning { color: #92400e; background: var(--warning-bg); padding: .8rem; border-radius: 8px; }
+.kg-history { white-space: nowrap; }
+@media(max-width: 700px) {
+  .kg-footer > span, .kg-search { width: 100%; }
+  .kg-panel .kg-table :is(th,td) { padding: .7rem .38rem; }
+  .kg-doc > svg { display: none; }
+  .kg-doc code { font-size: .74rem; }
+  .kg-doc b { font-size: .84rem; }
+  .kg-table td:first-child { min-width: 8rem; }
+  .kg-header .btn-ghost { margin-left: auto; }
+}

@@ -276,6 +276,25 @@ func TestCalendarWaitsForRunClock(t *testing.T) {
 	}
 }
 
+func TestRuleTimeoutUpdate(t *testing.T) {
+	svc, _, _ := newTestSvc(t)
+	ctx := context.Background()
+	rule, _, err := svc.Create(ctx, CreateInput{Name: "日历", TriggerType: TriggerCalendar}, "owner")
+	if err != nil || rule.TimeoutSec != 0 {
+		t.Fatal(rule, err)
+	}
+	for _, seconds := range []int{7200, -1, 0} {
+		got, err := svc.Update(ctx, rule.ID, UpdateInput{TimeoutSec: &seconds}, "owner")
+		if seconds < 0 {
+			if err == nil {
+				t.Fatal("accepted negative timeout")
+			}
+		} else if err != nil || got.TimeoutSec != seconds {
+			t.Fatal(got, err)
+		}
+	}
+}
+
 type fakeNotifier struct {
 	sentChats []string
 }

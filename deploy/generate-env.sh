@@ -9,8 +9,8 @@ fail() {
 }
 
 usage() {
-    printf '%s\n' 'Usage: sh generate-env.sh --domain HOST --server-image IMAGE --admin-image IMAGE [--output PATH]'
-    printf '%s\n' 'Fresh installs only. Requires OpenSSL and awk. Existing files are never overwritten.'
+    printf '%s\n' 'Usage: sh generate-env.sh --domain HOST --server-image IMAGE --admin-image IMAGE [--output PATH] [--allow-mutable-tags]'
+    printf '%s\n' 'Fresh installs only. Production images must use repository@sha256:digest. Requires OpenSSL and awk.'
 }
 
 script_dir=$(CDPATH= cd -P "$(dirname "$0")" && pwd)
@@ -18,6 +18,7 @@ domain=
 server_image=
 admin_image=
 output="$script_dir/.env"
+allow_mutable_tags=0
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --domain|--server-image|--admin-image|--output)
@@ -31,6 +32,7 @@ while [ "$#" -gt 0 ]; do
             shift 2
             ;;
         --help|-h) usage; exit 0 ;;
+        --allow-mutable-tags) allow_mutable_tags=1; shift ;;
         *) fail "Unknown argument: $1" ;;
     esac
 done
@@ -50,6 +52,9 @@ for reference in "$server_image" "$admin_image"; do
     case "$reference" in
         ''|[!A-Za-z0-9]*|*[!A-Za-z0-9._:/@-]*) fail 'Invalid image reference: use an image name with a tag or digest.' ;;
     esac
+    if [ "$allow_mutable_tags" -eq 0 ] && ! printf '%s\n' "$reference" | grep -Eq '@sha256:[0-9A-Fa-f]{64}$'; then
+        fail 'Production image references must use repository@sha256:digest. Use --allow-mutable-tags only for local builds or offline imports.'
+    fi
 done
 [ -n "$output" ] || fail 'Output path must not be empty.'
 if [ -e "$output" ] || [ -L "$output" ]; then

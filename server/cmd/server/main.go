@@ -238,7 +238,7 @@ func main() {
 		}
 	}
 
-	grpcHosts := []string{"localhost", "127.0.0.1"}
+	grpcHosts := append([]string{"localhost", "127.0.0.1", "::1"}, cfg.GRPCCertHosts...)
 	if cfg.PublicServerURL != "" {
 		if u, err := url.Parse(cfg.PublicServerURL); err == nil && u.Hostname() != "" {
 			grpcHosts = append(grpcHosts, u.Hostname())
@@ -260,7 +260,9 @@ func main() {
 		fatal("签发服务端证书失败: %v", err)
 	}
 	gs, lis, workerSvc, err := workergrpc.ListenAndServeWith(cfg.GRPCAddr, ca, srvCert, workergrpc.Options{
-		CA: ca, Presence: presence,
+		CA:            ca,
+		AllowedCIDRs:  cfg.GRPCAllowedCIDRs,
+		Presence:      presence,
 		ValidateEvent: resourceEventValidator(jobSvc, sessSvc, empSvc),
 		OnModels: func(wsID string, models map[string][]reliability.ModelOption) {
 			cached := make(map[string][]workstation.ModelOption, len(models))
@@ -367,6 +369,13 @@ func main() {
 		feishuSvc.SetInquiryHandler(inquirySvc)
 	}
 
+	workerSvc.ConfirmResult = func(ev *aiev1.Event) bool {
+		if ev.Type != aiev1.EventType_EVENT_TYPE_JOB_SUCCESS && ev.Type != aiev1.EventType_EVENT_TYPE_JOB_FAILED {
+			return true
+		}
+		j, err := jobSvc.Get(context.Background(), ev.JobId)
+		return err == nil && j != nil && j.Terminal()
+	}
 	workerSvc.OnEvent = func(wsID string, ev *aiev1.Event) {
 		ctx := context.Background()
 		jobID := ev.GetJobId()
@@ -441,6 +450,23 @@ func main() {
 				}
 			}
 		case aiev1.EventType_EVENT_TYPE_JOB_PROGRESS:
+			switch payload["kind"] {
+			case "agent_disconnected":
+				if _, err := jobSvc.Transition(ctx, jobID, job.StatusUnknown, "workstation", wsID, payload); err == nil {
+					taskConversationSvc.OnJobStatus(ctx, jobID, job.StatusUnknown, "")
+				} else {
+					_ = jobSvc.AppendEvent(ctx, jobID, "RECOVERY", payload)
+				}
+				return
+			case "recovery_check":
+				_ = jobSvc.AppendEvent(ctx, jobID, "RECOVERY", payload)
+				return
+			case "native_progress":
+				if _, err := jobSvc.TransitionFrom(ctx, jobID, job.StatusUnknown, job.StatusRunning, "workstation", wsID, payload); err == nil {
+					taskConversationSvc.OnJobStatus(ctx, jobID, job.StatusRunning, "")
+				}
+				return
+			}
 			if running := recoverJobStart(ctx, jobSvc, jobID, wsID, sessID, payload); running != nil {
 				if e, err := empSvc.Get(ctx, running.EmployeeID); err == nil && e != nil {
 					sessionProvider = e.DefaultProvider
@@ -459,43 +485,30 @@ func main() {
 				taskConversationSvc.OnAgentActivity(ctx, ev.GetEventId(), jobID, sequence, payload["text"])
 				_ = jobSvc.AppendEvent(ctx, jobID, "AGENT_ACTIVITY", map[string]string{"message": payload["text"]})
 			}
-		case aiev1.EventType_EVENT_TYPE_JOB_SUCCESS:
-			if jobID != "" {
-				if reply := payload["reply"]; reply != "" {
-					_ = jobSvc.SetResult(ctx, jobID, reply)
-					_ = jobSvc.AppendEvent(ctx, jobID, "AGENT_REPLY", map[string]string{"reply": reply})
-				}
-				uj, err := jobSvc.Transition(ctx, jobID, job.StatusSuccess, "workstation", wsID, payload)
-				if err != nil {
-					fmt.Printf("[Server] ⚠️ Transition to SUCCESS 失败 (job=%s): %v\n", jobID, err)
-				}
-				if err == nil && uj != nil {
-					sched.Release(wsID)
-					taskConversationSvc.OnJobStatus(ctx, jobID, job.StatusSuccess, payload["reply"])
-					if uj.Result == "" && payload["reply"] != "" {
-						uj.Result = payload["reply"]
-					}
-					recordJobTokens(ctx, jobSvc, tokenUsageSvc, quotaStore, jobID, wsID, empID, payload)
-					_ = notifySvc.DispatchTerminal(ctx, uj, autoSvc)
-				}
+		case aiev1.EventType_EVENT_TYPE_JOB_SUCCESS, aiev1.EventType_EVENT_TYPE_JOB_FAILED:
+			if jobID == "" {
+				return
 			}
-		case aiev1.EventType_EVENT_TYPE_JOB_FAILED:
-			if jobID != "" {
-				if reply := payload["reply"]; reply != "" {
-					_ = jobSvc.SetResult(ctx, jobID, reply)
-					_ = jobSvc.AppendEvent(ctx, jobID, "AGENT_REPLY", map[string]string{"reply": reply, "partial": "true"})
-				}
-				uj, err := jobSvc.Transition(ctx, jobID, job.StatusFailed, "workstation", wsID, payload)
-				if err != nil {
-					fmt.Printf("[Server] ⚠️ Transition to FAILED 失败 (job=%s): %v\n", jobID, err)
-				}
-				if err == nil && uj != nil {
-					sched.Release(wsID)
-					taskConversationSvc.OnJobStatus(ctx, jobID, job.StatusFailed, payload["reply"])
-					recordJobTokens(ctx, jobSvc, tokenUsageSvc, quotaStore, jobID, wsID, empID, payload)
-					_ = notifySvc.DispatchTerminal(ctx, uj, autoSvc)
-				}
+			status := job.StatusSuccess
+			if ev.Type == aiev1.EventType_EVENT_TYPE_JOB_FAILED {
+				status = jobFailureStatus(payload)
 			}
+			// Transition and result share one write under the status lock. Replayed
+			// events cannot overwrite a cancellation or fire terminal effects twice.
+			uj, err := jobSvc.Transition(ctx, jobID, status, "workstation", wsID, payload)
+			if err != nil || uj == nil {
+				return
+			}
+			if reply := payload["reply"]; reply != "" {
+				data := map[string]string{"reply": reply}
+				if status != job.StatusSuccess {
+					data["partial"] = "true"
+				}
+				_ = jobSvc.AppendEvent(ctx, jobID, "AGENT_REPLY", data)
+			}
+			sched.Release(wsID)
+			recordJobTokens(ctx, jobSvc, tokenUsageSvc, quotaStore, jobID, wsID, empID, payload)
+			_ = notifySvc.DispatchTerminal(ctx, uj, autoSvc)
 		case aiev1.EventType_EVENT_TYPE_JOB_INQUIRY:
 			if inquirySvc != nil {
 				inquirySvc.HandleInquiryEvent(ctx, wsID, ev)
@@ -623,12 +636,12 @@ func main() {
 	}
 	jobNotifier := &collector.JobNotifier{
 		Accounts: collectorSvc, GetJob: jobSvc.Get,
-		SendText: func(ctx context.Context, owner, appID, openID, body, key string) (string, error) {
+		SendCard: func(ctx context.Context, owner, appID, openID, body, key string) (string, error) {
 			u, err := users.FindByID(ctx, owner)
 			if err != nil || u == nil || u.Status != auth.StatusActive {
 				return "", auth.ErrForbidden
 			}
-			out, err := feishuSvc.SendJobText(ctx, appID, openID, "【平台任务 · "+u.Username+"】\n"+body, key)
+			out, err := feishuSvc.SendJobCard(ctx, appID, openID, u.Username, body, key)
 			if err != nil {
 				return "", err
 			}

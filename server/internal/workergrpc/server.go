@@ -25,7 +25,11 @@ import (
 
 // Options 组装可靠通信依赖。
 type Options struct {
-	CA            *certca.Authority
+	CA *certca.Authority
+	// AllowedCIDRs limits the source networks that may open a workstation
+	// connection. TLS and workstation certificate checks still apply after the
+	// network filter.
+	AllowedCIDRs  []*net.IPNet
 	Commands      *reliability.CommandStore
 	Events        *reliability.EventStore
 	Presence      *reliability.Presence
@@ -45,8 +49,10 @@ type Server struct {
 	OnEvent       func(wsID string, ev *aiev1.Event)
 	OnModels      func(wsID string, models map[string][]reliability.ModelOption)
 
-	mu      sync.Mutex
-	streams map[string]*connSession // workstation_id → 当前连接
+	// ConfirmResult runs after applying a terminal event, before acknowledging it.
+	ConfirmResult func(*aiev1.Event) bool
+	mu            sync.Mutex
+	streams       map[string]*connSession // workstation_id → 当前连接
 }
 
 type connSession struct {
@@ -273,6 +279,9 @@ func (s *Server) handleUpstream(wsID string, stream aiev1.WorkerService_ConnectS
 			// Apply lifecycle and progress events in wire order before acknowledging them.
 			s.OnEvent(wsID, ev)
 		}
+		if res.Accepted && s.ConfirmResult != nil && !s.ConfirmResult(ev) {
+			return status.Error(codes.Unavailable, "任务结果尚未提交，请重连补传")
+		}
 		return stream.Send(&aiev1.ServerToWorker{
 			Body: &aiev1.ServerToWorker_EventAck{EventAck: &aiev1.EventAck{
 				EventId:      ev.GetEventId(),
@@ -414,11 +423,50 @@ func ListenAndServeWith(addr string, ca *certca.Authority, serverCert tls.Certif
 	if err != nil {
 		return nil, nil, nil, err
 	}
+	lis = &cidrListener{Listener: lis, allowed: opt.AllowedCIDRs}
 	svc := NewServer(opt)
 	gs := grpc.NewServer(grpc.Creds(credentials.NewTLS(tlsCfg)))
 	aiev1.RegisterWorkerServiceServer(gs, svc)
 	go func() { _ = gs.Serve(lis) }()
 	return gs, lis, svc, nil
+}
+
+// cidrListener drops connections before TLS negotiation when the peer address
+// is outside the configured workstation networks. This keeps an accidentally
+// published gRPC port from accepting traffic from unrelated networks.
+type cidrListener struct {
+	net.Listener
+	allowed []*net.IPNet
+}
+
+func (l *cidrListener) Accept() (net.Conn, error) {
+	for {
+		conn, err := l.Listener.Accept()
+		if err != nil {
+			return nil, err
+		}
+		if addressAllowed(conn.RemoteAddr(), l.allowed) {
+			return conn, nil
+		}
+		_ = conn.Close()
+	}
+}
+
+func addressAllowed(addr net.Addr, allowed []*net.IPNet) bool {
+	tcp, ok := addr.(*net.TCPAddr)
+	if !ok || tcp == nil || tcp.IP == nil {
+		return false
+	}
+	ip := tcp.IP
+	if len(allowed) == 0 {
+		return ip.IsLoopback()
+	}
+	for _, network := range allowed {
+		if network != nil && network.Contains(ip) {
+			return true
+		}
+	}
+	return false
 }
 
 // LoadServerCertificate 用 CA 签发并加载服务端 TLS 证书。

@@ -167,6 +167,12 @@ func (s *Service) ScheduleJob(ctx context.Context, jobID string) (scheduled *job
 		return nil, listErr
 	}
 	for _, other := range jobs {
+		if other.Terminal() {
+			continue
+		}
+		if other.Status == job.StatusUnknown && other.WorkspaceID != "" && other.WorkspaceID == j.WorkspaceID {
+			return nil, ErrEmployeeBusy
+		}
 		if other.ID == jobID || other.EmployeeID != j.EmployeeID {
 			continue
 		}
@@ -293,6 +299,7 @@ func (s *Service) ScheduleJob(ctx context.Context, jobID string) (scheduled *job
 	if s.Pusher != nil {
 		payload := map[string]any{
 			"prompt":                j.Prompt,
+			"timeout_sec":           j.TimeoutSec,
 			"workspace_id":          workspaceID,
 			"provider":              emp.DefaultProvider,
 			"session_generation":    emp.SessionGeneration,
@@ -389,7 +396,7 @@ func (s *Service) WorkstationBusy(ctx context.Context, wsID string) (bool, error
 		return true, err
 	}
 	for _, j := range jobs {
-		if j.WorkstationID == wsID {
+		if j.WorkstationID == wsID && !j.Terminal() {
 			switch j.Status {
 			case job.StatusAssigned, job.StatusStarting, job.StatusRunning, job.StatusUnknown, job.StatusBlocked, job.StatusWaitingApproval:
 				return true, nil
@@ -444,6 +451,22 @@ func (s *Service) Release(wsID string) {
 	if s.runningOnWS[wsID] > 0 {
 		s.runningOnWS[wsID]--
 	}
+}
+
+// RecoverJob requests a read-only probe on the original workstation. No
+// assignment, session reset, prompt or execution command is involved.
+func (s *Service) RecoverJob(ctx context.Context, id, actor string) error {
+	j, err := s.Jobs.Get(ctx, id)
+	if err != nil {
+		return err
+	}
+	if j.WorkstationID == "" || s.Pusher == nil || j.Status != job.StatusUnknown && j.Status != job.StatusRunning {
+		return fmt.Errorf("只能核实运行中或状态待确认的原任务")
+	}
+	if _, err = s.Pusher.PushCommand(j.WorkstationID, aiev1.CommandType_COMMAND_TYPE_UPDATE_WORKSTATION, j.EmployeeID, id, `{"op":"recover_job"}`); err != nil {
+		return err
+	}
+	return s.Jobs.AppendEvent(ctx, id, "RECOVERY", map[string]string{"reason": "已请求原工作站核实执行结果", "actor": actor})
 }
 
 // CancelJob 取消 Job，并在已分配工作站时下发 STOP_JOB。

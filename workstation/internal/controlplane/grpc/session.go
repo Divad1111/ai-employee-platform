@@ -64,14 +64,35 @@ func NewSession(cli *Client, journal ack.Journal) *Session {
 	}
 }
 
-// attachOutbox 将 Outbox 发送绑定到当前流。
-func (s *Session) attachOutbox() {
-	if s.Outbox == nil {
-		return
+// Each connection owns its ACK channel. A successful stream.Send only means
+// gRPC buffered the event. Keep it on disk until the server has applied it.
+func (s *Session) dispatch(ctx context.Context, acks <-chan *aiev1.EventAck) {
+	d := outbox.Dispatcher{Store: s.Outbox.Store, Interval: s.Outbox.Interval}
+	d.Send = func(ctx context.Context, ev *aiev1.Event) error {
+		ev.Meta.TimestampUnixMs = time.Now().UnixMilli()
+		if err := s.send(ctx, &aiev1.WorkerToServer{Body: &aiev1.WorkerToServer_Event{Event: ev}}); err != nil {
+			return err
+		}
+		timeout := time.NewTimer(30 * time.Second)
+		defer timeout.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-timeout.C:
+				return fmt.Errorf("未收到事件确认")
+			case ack := <-acks:
+				if ack.GetEventId() != ev.EventId {
+					continue
+				}
+				if !ack.GetAccepted() {
+					return fmt.Errorf("事件被拒绝: %s", ack.GetErrorMessage())
+				}
+				return nil
+			}
+		}
 	}
-	s.Outbox.Send = func(ctx context.Context, ev *aiev1.Event) error {
-		return s.send(ctx, &aiev1.WorkerToServer{Body: &aiev1.WorkerToServer_Event{Event: ev}})
-	}
+	_ = d.Run(ctx)
 }
 
 func (s *Session) send(_ context.Context, msg *aiev1.WorkerToServer) error {
@@ -88,15 +109,6 @@ func (s *Session) send(_ context.Context, msg *aiev1.WorkerToServer) error {
 
 // Run 维持连接：断线 → 指数退避重连 → Resume。ctx 取消后退出。
 func (s *Session) Run(ctx context.Context) error {
-	s.attachOutbox()
-	var outboxCancel context.CancelFunc
-	if s.Outbox != nil {
-		var octx context.Context
-		octx, outboxCancel = context.WithCancel(ctx)
-		go func() { _ = s.Outbox.Run(octx) }()
-		defer outboxCancel()
-	}
-
 	for {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -135,7 +147,9 @@ func (s *Session) runOnce(ctx context.Context) error {
 		fmt.Printf("[Workstation] 查询 Control Plane 命令序号失败，将继续连接: %v\n", err)
 	}
 
-	stream, err := s.Client.worker.Connect(ctx)
+	streamCtx, stopStream := context.WithCancel(ctx)
+	defer stopStream()
+	stream, err := s.Client.worker.Connect(streamCtx)
 	if err != nil {
 		return err
 	}
@@ -171,11 +185,25 @@ func (s *Session) runOnce(ctx context.Context) error {
 		},
 	}
 	go func() { _ = hb.Run(hbCtx) }()
+	acks := make(chan *aiev1.EventAck, 32)
+	if s.Outbox != nil {
+		done := make(chan struct{})
+		go func() { defer close(done); s.dispatch(hbCtx, acks) }()
+		defer func() { hbCancel(); stopStream(); <-done }()
+	}
 
 	for {
 		msg, err := stream.Recv()
 		if err != nil {
 			return err
+		}
+		if ack := msg.GetEventAck(); ack != nil {
+			select {
+			case acks <- ack:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+			continue
 		}
 		if msg.GetHeartbeatAck() != nil {
 			s.lastHeartbeatAck.Store(time.Now().UnixMilli())

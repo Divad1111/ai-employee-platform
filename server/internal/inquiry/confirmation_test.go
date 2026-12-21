@@ -9,6 +9,7 @@ import (
 	"time"
 
 	aiev1 "github.com/ai-employee-platform/gen/go/aie/v1"
+	"github.com/ai-employee-platform/server/internal/employee"
 	"github.com/ai-employee-platform/server/internal/feishu"
 	"github.com/ai-employee-platform/server/internal/inquiry"
 	"github.com/ai-employee-platform/server/internal/job"
@@ -35,7 +36,8 @@ func TestCardInputSubmission(t *testing.T) {
 			j := &job.Job{ID: "job", EmployeeID: "emp", WorkstationID: "ws", Status: job.StatusRunning}
 			jobs := &mockJobManager{jobs: map[string]*job.Job{"job": j}}
 			queue := &mockCommandPusher{}
-			s := inquiry.NewService(queue, jobs, nil, nil, &mockChatResolver{chats: map[string]string{"job": "chat"}})
+			employees := &mockEmployeeGetter{emps: map[string]*employee.Employee{"emp": {ID: "emp", Name: "小智"}}}
+			s := inquiry.NewService(queue, jobs, employees, nil, &mockChatResolver{chats: map[string]string{"job": "chat"}})
 			s.ApproverForJob = func(context.Context, string) string { return "player" }
 			updates := make(chan string, 1)
 			s.UpdateCard = func(_ context.Context, id, body string) error {
@@ -71,7 +73,7 @@ func TestCardInputSubmission(t *testing.T) {
 				}
 				select {
 				case body := <-updates:
-					if !strings.Contains(body, "已提交") || !strings.Contains(body, `"schema":"2.0"`) || strings.Contains(body, `"tag":"input"`) {
+					if !strings.Contains(body, "小智(emp) · 已提交") || !strings.Contains(body, `"schema":"2.0"`) || strings.Contains(body, `"tag":"input"`) {
 						t.Fatal(body)
 					}
 				case <-time.After(5 * time.Second):

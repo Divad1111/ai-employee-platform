@@ -34,15 +34,13 @@ func (s *Service) updateSubmittedCard(inq Inquiry) {
 		ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 		defer cancel()
 		name := inq.EmployeeName
-		if name == "" && s.employees != nil {
+		if (name == "" || name == inq.EmployeeID) && s.employees != nil {
 			if emp, err := s.employees.Get(ctx, inq.EmployeeID); err == nil && emp != nil {
 				name = emp.Name
 			}
 		}
-		if name == "" {
-			name = inq.EmployeeID
-		}
-		card := feishu.BuildInquirySubmittedCard(inq.JobID, name, inq.SelectedOptionName, inq.ResolvedAt, inq.CardSchema == "2.0" || inq.AllowText)
+		employee := feishu.FormatEmployee(name, inq.EmployeeID)
+		card := feishu.BuildInquirySubmittedCard(inq.JobID, employee, inq.SelectedOptionName, inq.ResolvedAt, inq.CardSchema == "2.0" || inq.AllowText)
 		// Let the SDK acknowledge the interaction before PATCHing the message.
 		// Keep the original schema version; a v2 message cannot become a v1 card.
 		var err error

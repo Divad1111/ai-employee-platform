@@ -63,6 +63,15 @@ func (s *Service) GetChat(jobID string) string {
 
 // OnJobTerminal Job 终态回调。
 func (s *Service) OnJobTerminal(ctx context.Context, j *job.Job) error {
+	if s != nil && j != nil && j.Status == job.StatusUnknown {
+		s.mu.Lock()
+		update := s.conversationStatus
+		s.mu.Unlock()
+		if update != nil {
+			update(ctx, j.ID, j.Status, "")
+		}
+		return nil
+	}
 	return s.DispatchTerminal(ctx, j, nil)
 }
 
@@ -77,8 +86,7 @@ func (s *Service) DispatchTerminal(ctx context.Context, j *job.Job, auto *automa
 		}
 		return nil
 	}
-	if j.Status != job.StatusSuccess && j.Status != job.StatusFailed &&
-		j.Status != job.StatusCancelled && j.Status != job.StatusTimeout {
+	if !j.Terminal() {
 		return nil
 	}
 	s.mu.Lock()
@@ -112,7 +120,8 @@ func (s *Service) DispatchTerminal(ctx context.Context, j *job.Job, auto *automa
 	}
 	if s.Feishu != nil {
 		return s.Feishu.NotifyTask(ctx, chat, feishu.TaskNotice{
-			JobID: j.ID, Status: j.Status, Summary: summary, StartedAt: j.StartedAt, CompletedAt: j.CompletedAt,
+			JobID: j.ID, Status: j.Status, Summary: summary, EmployeeID: j.EmployeeID, Recovered: j.Recovered,
+			StartedAt: j.StartedAt, CompletedAt: j.CompletedAt,
 		})
 	}
 	return nil
@@ -120,7 +129,7 @@ func (s *Service) DispatchTerminal(ctx context.Context, j *job.Job, auto *automa
 
 // latestError 取终态时间线上最近一条 error。失败通知不能只看 reply。
 func (s *Service) latestError(ctx context.Context, j *job.Job) string {
-	if j == nil || j.Status != job.StatusFailed || s.Jobs == nil {
+	if j == nil || (j.Status != job.StatusFailed && j.Status != job.StatusTimeout) || s.Jobs == nil {
 		return ""
 	}
 	events, err := s.Jobs.ListEvents(ctx, j.ID)
@@ -145,7 +154,7 @@ func (s *Service) latestError(ctx context.Context, j *job.Job) string {
 func notifySummary(status, reply, errMsg string) string {
 	reply = strings.TrimSpace(reply)
 	errMsg = strings.TrimSpace(errMsg)
-	if status != job.StatusFailed {
+	if status != job.StatusFailed && status != job.StatusTimeout {
 		if reply == "" {
 			return "status=" + status
 		}
@@ -153,7 +162,7 @@ func notifySummary(status, reply, errMsg string) string {
 	}
 	switch {
 	case errMsg == "" && reply == "":
-		return "status=FAILED"
+		return "status=" + status
 	case errMsg == "":
 		return reply
 	case reply == "" || reply == errMsg:

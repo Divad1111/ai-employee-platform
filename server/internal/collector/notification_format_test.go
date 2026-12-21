@@ -3,6 +3,7 @@ package collector
 import (
 	"context"
 	"encoding/json"
+	"html"
 	"net/http"
 	"strings"
 	"testing"
@@ -125,13 +126,9 @@ func TestSheetNotifyFieldsArePresentationAndDeliveryHasDetails(t *testing.T) {
 	s := testService(t, func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.URL.Path == "/hook":
-			var body struct {
-				Content struct {
-					Text string `json:"text"`
-				} `json:"content"`
-			}
+			var body map[string]any
 			_ = json.NewDecoder(r.Body).Decode(&body)
-			message = body.Content.Text
+			message = html.UnescapeString(checkCardMarkdown(t, body, true))
 			_ = json.NewEncoder(w).Encode(map[string]any{"code": 0})
 		case strings.HasSuffix(r.URL.Path, "/sheets/query"):
 			okJSON(w, map[string]any{"sheets": []any{map[string]any{"sheet_id": "tab", "title": "周计划"}}})

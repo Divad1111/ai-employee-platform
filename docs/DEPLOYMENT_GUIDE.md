@@ -132,7 +132,7 @@
   - 管控面与数据库迁移：`ghcr.io/divad1111/ai-employee-platform/control-plane:<version>`
   - 前端管理后台 (Web)：`ghcr.io/divad1111/ai-employee-platform/admin:<version>`
 
-选择实际已发布且核验过的版本或 digest，生产部署不依赖可变的 `latest` 自动升级。
+在线部署使用签名清单中的 digest，生产部署不依赖可变的 `latest` 自动升级。
 
 ---
 
@@ -140,7 +140,7 @@
 
 部署目录需要 `docker-compose.yml`、私密 `.env`，使用内置网关还需同目录的 `Caddyfile`。首次安装按 [.env 手册](ENV_CONFIGURATION.md) 使用原生生成器：Windows 为 `generate-env.ps1`，macOS/Linux/群晖为 `generate-env.sh`（需 OpenSSL），均与 `.env.example` 同目录，不要求 Python。也可手动填写模板，不能把 `CHANGE_ME` 当作生产配置。
 
-生产数据库密码至少 20 字符；`AIE_SECRET_MASTER_KEY`、`AIE_BACKUP_MASTER_KEY`、`AIE_SETUP_TOKEN` 各至少 32 字符且互不复用。首次初始化需要 `AIE_SETUP_TOKEN`，管理员需要绑定 TOTP。模板中的业务镜像是本地构建标签，在线/离线部署必须与实际镜像引用一致。
+生产数据库密码至少 20 字符；`AIE_SECRET_MASTER_KEY`、`AIE_BACKUP_MASTER_KEY`、`AIE_SETUP_TOKEN` 各至少 32 字符且互不复用。首次初始化需要 `AIE_SETUP_TOKEN`，管理员需要绑定 TOTP。模板中的两个业务镜像留空，请填写实际镜像引用。
 
 远程注册强制可信 HTTPS。`AIE_PUBLIC_SERVER_URL` 只声明客户端使用的完整地址，**不会启动 HTTPS 监听，也不会签发证书**。修改 `AIE_HTTP_PORT=9080` / `AIE_ADMIN_PORT=9088` 后，这两个端口仍是回环 HTTP 后端；`https://192.168.4.243` 仍指向 443。使用非默认 HTTPS 端口时，地址和网关实际监听要同时修改。
 
@@ -151,27 +151,31 @@ HTTPS 入口按实际环境选择一种：
 
 群晖 DSM 已占用 80/443 时不要同时启动占用这些端口的 gateway。若仅将整站代理到 Admin 端口，管理页面与 `/api/` 可用，但当前 Admin Nginx 不转发 `/mcp`；完整平台入口需按上述路径路由，或调整端口方案后使用内置网关。
 
-远程工作站还需要独立的 gRPC 入口。将默认 `AIE_GRPC_BIND_IP=127.0.0.1` 改成服务器内网 IP，例如 `192.168.4.243`，并限制防火墙仅允许工作站来源访问 `AIE_GRPC_PORT`。HTTP 网关不代理 gRPC。
+远程工作站还需要独立的 gRPC 入口。将默认 `AIE_GRPC_BIND_IP=127.0.0.1` 改成服务器内网 IP，例如 `192.168.4.243`，同时填写 `AIE_GRPC_ALLOWED_CIDRS`，例如 `192.168.4.25/32`。使用独立域名时，设置 `AIE_GRPC_CERT_HOST` 使工作站能校验证书地址。限制防火墙仅允许工作站来源访问 `AIE_GRPC_PORT`。HTTP 网关不代理 gRPC。
 
 #### 方式 A：标准宿主机在线拉取镜像部署（通用推荐）
 
-在 `deploy` 目录生成新安装配置，替换域名及实际已发布版本（Windows/DSM 等其他平台命令见 `.env` 手册）：
+在线部署需要 Node.js 22 或更高版本、Cosign、Docker Compose 和同一版本的 `verify-images.mjs`。将 GitHub Release 中的 `images.json` 与 `images.sigstore.json` 放到 `deploy` 目录。首次安装先核对目标仓库、工作流及版本标签，按实际发布版本替换 `vX.Y.Z`，保留仓库名的大小写。
 
 ```bash
 cd deploy
-AIE_VERSION='vX.Y.Z'
-sh ./generate-env.sh --domain employee.example.com \
-  --server-image "ghcr.io/divad1111/ai-employee-platform/control-plane:${AIE_VERSION}" \
-  --admin-image "ghcr.io/divad1111/ai-employee-platform/admin:${AIE_VERSION}"
+IDENTITY='https://github.com/Divad1111/ai-employee-platform/.github/workflows/docker-publish.yml@refs/tags/vX.Y.Z'
+node verify-images.mjs --identity "$IDENTITY" --show
 
-# 按需修改 .env 中的目录、gRPC 绑定地址及其他配置后检查并启动
-docker compose --profile public config --quiet
-docker compose --profile public pull
-docker compose --profile public up -d
+# 首次安装时将下面两个占位符分别替换为上一步输出的完整镜像引用
+sh ./generate-env.sh --domain employee.example.com \
+  --server-image '<AIE_CONTROL_PLANE_IMAGE 的值>' \
+  --admin-image '<AIE_ADMIN_IMAGE 的值>'
+```
+
+其余三个依赖镜像留空时使用配套 Compose 文件内的固定摘要。已有部署保留原有密钥，只更新镜像配置。通过分支手动发布时，身份末尾应为实际工作流的 `@refs/heads/分支名`，优先选用独立的版本标签。
+
+```bash
+node verify-images.mjs --identity "$IDENTITY" --up --public
 docker compose --profile public ps -a
 ```
 
-使用已有 HTTPS 代理时省略 `--profile public`。数据库和服务目录分别持久化到 `AIE_PG_DATA_DIR` / `AIE_SERVER_DATA_DIR`；Caddy 证书和本地 CA 在 `gateway_data` 卷中，需一并保存。`migrate` 会执行增量 schema 迁移，不能替代旧密钥迁移或数据库改密。
+使用已有 HTTPS 代理时省略 `--public`。数据库和服务目录分别持久化到 `AIE_PG_DATA_DIR` / `AIE_SERVER_DATA_DIR`；Caddy 证书和本地 CA 在 `gateway_data` 卷中，需一并保存。`migrate` 会执行增量 schema 迁移，不能替代旧密钥迁移或数据库改密。
 
 ---
 
@@ -207,7 +211,7 @@ docker compose --profile public ps -a
    AIE_ARCH='amd64'
    docker tag aie-control-plane:latest "aie-control-plane:${AIE_VERSION}-${AIE_ARCH}"
    docker tag aie-admin:latest "aie-admin:${AIE_VERSION}-${AIE_ARCH}"
-   sh ./generate-env.sh --domain employee.example.com \
+   sh ./generate-env.sh --allow-mutable-tags --domain employee.example.com \
      --server-image "aie-control-plane:${AIE_VERSION}-${AIE_ARCH}" \
      --admin-image "aie-admin:${AIE_VERSION}-${AIE_ARCH}"
    ```
@@ -216,20 +220,26 @@ docker compose --profile public ps -a
 
 4. **准备依赖镜像**：
 
-   两份业务包不包含 PostgreSQL、BusyBox 或 Caddy。完全离线时，在可联网机器上拉取目标架构依赖后导出，传到服务器导入；以下与模板默认镜像一致：
+   两份业务包不包含 PostgreSQL、BusyBox 或 Caddy。先在联网机器上按方式 A 验签，使用 `--show` 输出的三个依赖镜像完整引用。离线传输可能丢失仓库摘要，导出前为已固定内容的镜像打本地标签。
 
    ```bash
-   # 可联网机器（ARM64 将 linux/amd64 替换为 linux/arm64）
-   docker pull --platform linux/amd64 postgres:16-alpine
-   docker pull --platform linux/amd64 busybox:1.37.0
-   docker pull --platform linux/amd64 caddy:2-alpine
-   docker save -o aie-dependencies-amd64.tar postgres:16-alpine busybox:1.37.0 caddy:2-alpine
+   # 联网机器，ARM64 改用 linux/arm64。替换三个占位符。
+   PG='<AIE_POSTGRES_IMAGE 的值>'
+   INIT='<AIE_INIT_IMAGE 的值>'
+   GATEWAY='<AIE_GATEWAY_IMAGE 的值>'
+   for ref in "$PG" "$INIT" "$GATEWAY"; do
+     docker pull --platform linux/amd64 "$ref" || exit 1
+   done
+   docker tag "$PG" aie-postgres:offline
+   docker tag "$INIT" aie-busybox:offline
+   docker tag "$GATEWAY" aie-caddy:offline
+   docker save -o aie-dependencies-amd64.tar aie-postgres:offline aie-busybox:offline aie-caddy:offline
 
    # 离线服务器：先传入上面生成的 tar
    docker load -i aie-dependencies-amd64.tar
    ```
 
-   使用已有代理时无需 Caddy。依赖版本如有调整，导入标签与 `.env` 必须同步。
+   在离线服务器的 `.env` 填写 `AIE_POSTGRES_IMAGE=aie-postgres:offline`、`AIE_INIT_IMAGE=aie-busybox:offline` 和 `AIE_GATEWAY_IMAGE=aie-caddy:offline`。使用已有代理时可省略 Caddy。离线归档独立构建，不在在线镜像签名清单的验证范围内。
 
 5. **启动**：完成配置和 HTTPS 信任准备后，在 `deploy` 目录执行：
 
@@ -277,6 +287,7 @@ AIE_HTTP_PORT=9080
 AIE_ADMIN_PORT=9088
 AIE_GRPC_PORT=9090
 AIE_GRPC_BIND_IP=192.168.4.243
+AIE_GRPC_ALLOWED_CIDRS=192.168.4.25/32
 AIE_PUBLIC_SERVER_URL=https://192.168.4.243
 AIE_DOMAIN=192.168.4.243
 ```
@@ -673,7 +684,7 @@ sudo systemctl status aie-workstation
 
 ### Q1: 工作站状态显示 `reconnect: CONNECTING` 或无法连接中心服务？
 
-- **检查绑定地址**：默认 `AIE_GRPC_BIND_IP=127.0.0.1` 仅允许服务器本机连接；远程工作站需改为服务器内网 IP，并执行 `docker compose up -d control-plane` 重建，再限制防火墙允许来源。
+- **检查绑定地址**：默认 `AIE_GRPC_BIND_IP=127.0.0.1` 仅允许服务器本机连接；远程工作站需改为服务器内网 IP，配置 `AIE_GRPC_ALLOWED_CIDRS`，并执行 `docker compose up -d control-plane` 重建，再限制防火墙允许来源。
 - **检查工作站配置**：`config/config.yaml` 的 `control_plane.endpoint` 应为工作站可达的主机与 gRPC 端口；不要填 HTTPS URL。HTTPS gateway 不代理 gRPC。
 - **检查端口连通性**：工作站必须能够访问中心服务器的 `9090` 端口：
   - **macOS / Linux**：

@@ -49,6 +49,7 @@ import { StatusBadge } from '../../components/StatusBadge'
 import { ConfirmDialog } from '../../components/ConfirmDialog'
 import { formatDateTime } from '../../lib/time'
 import { usePerm } from '../../stores/permissions'
+import { BackupScheduleField, parseSchedule, scheduleCron, type BackupSchedule } from './BackupSchedule'
 
 type Tab = 'overview' | 'policies' | 'destinations' | 'runs' | 'restore'
 
@@ -195,8 +196,7 @@ export function BackupsPage() {
   const [policyForm, setPolicyForm] = useState<{
     name: string
     scheduleType: 'MANUAL' | 'CRON'
-    cronPreset: string
-    cronExpression: string
+    schedule: BackupSchedule
     timezone: string
     retentionKeepLast: number
     encryptionEnabled: boolean // 是否加密开关
@@ -205,8 +205,7 @@ export function BackupsPage() {
   }>({
     name: '',
     scheduleType: 'CRON',
-    cronPreset: 'daily_02',
-    cronExpression: '0 2 * * *',
+    schedule: { preset: 'daily_02' },
     timezone: 'Asia/Shanghai',
     retentionKeepLast: 7,
     encryptionEnabled: true,
@@ -589,22 +588,19 @@ export function BackupsPage() {
       return
     }
 
-    let expr = policyForm.cronExpression
-    if (policyForm.scheduleType === 'CRON') {
-      if (policyForm.cronPreset === 'daily_02') expr = '0 2 * * *'
-      else if (policyForm.cronPreset === 'daily_04') expr = '0 4 * * *'
-      else if (policyForm.cronPreset === 'weekly_sun') expr = '0 3 * * 0'
-    }
-
     const payload: Partial<BackupPolicy> = {
       name: policyForm.name,
+      enabled: editingPolicy?.enabled ?? false,
       scope: 'CENTER_FULL',
       schedule_type: policyForm.scheduleType,
-      cron_expression: expr,
+      cron_expression: scheduleCron(policyForm.schedule),
       timezone: policyForm.timezone,
       retention_keep_last: Number(policyForm.retentionKeepLast),
       encryption_enabled: policyForm.encryptionEnabled,
+      encryption_algorithm: editingPolicy?.encryption_algorithm,
+      encryption_key_version: editingPolicy?.encryption_key_version,
       compression_algorithm: policyForm.compressionAlgorithm,
+      compression_level: editingPolicy?.compression_level,
       destination_ids: policyForm.destinationIDs,
     }
 
@@ -614,7 +610,7 @@ export function BackupsPage() {
         showMsg(`备份策略 [${policyForm.name}] 已更新`)
       } else {
         await createBackupPolicy(payload)
-        showMsg(`备份策略 [${policyForm.name}] 创建成功`)
+        showMsg(`备份策略 [${policyForm.name}] 创建成功，请在策略列表中启用以自动执行`)
       }
       setPolicyModalOpen(false)
       setEditingPolicy(null)
@@ -660,16 +656,10 @@ export function BackupsPage() {
   // 打开编辑策略
   function openEditPolicy(p: BackupPolicy) {
     setEditingPolicy(p)
-    let preset = 'custom'
-    if (p.cron_expression === '0 2 * * *') preset = 'daily_02'
-    else if (p.cron_expression === '0 4 * * *') preset = 'daily_04'
-    else if (p.cron_expression === '0 3 * * 0') preset = 'weekly_sun'
-
     setPolicyForm({
       name: p.name,
       scheduleType: p.schedule_type,
-      cronPreset: preset,
-      cronExpression: p.cron_expression,
+      schedule: parseSchedule(p.cron_expression),
       timezone: p.timezone || 'Asia/Shanghai',
       retentionKeepLast: p.retention_keep_last || 7,
       encryptionEnabled: p.encryption_enabled,
@@ -957,8 +947,7 @@ export function BackupsPage() {
                   setPolicyForm({
                     name: '',
                     scheduleType: 'CRON',
-                    cronPreset: 'daily_02',
-                    cronExpression: '0 2 * * *',
+                    schedule: { preset: 'daily_02' },
                     timezone: 'Asia/Shanghai',
                     retentionKeepLast: 7,
                     encryptionEnabled: true,
@@ -1858,7 +1847,7 @@ export function BackupsPage() {
                 ✕
               </button>
             </div>
-            <form onSubmit={handlePolicySubmit}>
+            <form onSubmit={handlePolicySubmit} style={{ display: 'flex', flexDirection: 'column', minHeight: 0 }}>
               <div className="modal-body" style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
                 <div>
                   <label className="form-label">策略名称 *</label>
@@ -1872,38 +1861,10 @@ export function BackupsPage() {
                   />
                 </div>
 
-                {/* 调度设置 */}
-                <div>
-                  <label className="form-label">执行计划 (Schedule)</label>
-                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.8rem' }}>
-                    <select
-                      className="select"
-                      value={policyForm.cronPreset}
-                      onChange={(e) => {
-                        const val = e.target.value
-                        let expr = policyForm.cronExpression
-                        if (val === 'daily_02') expr = '0 2 * * *'
-                        else if (val === 'daily_04') expr = '0 4 * * *'
-                        else if (val === 'weekly_sun') expr = '0 3 * * 0'
-                        setPolicyForm({ ...policyForm, cronPreset: val, cronExpression: expr })
-                      }}
-                    >
-                      <option value="daily_02">每天凌晨 02:00</option>
-                      <option value="daily_04">每天凌晨 04:00</option>
-                      <option value="weekly_sun">每周日凌晨 03:00</option>
-                      <option value="custom">自定义 Cron 表达式</option>
-                    </select>
-                    <input
-                      type="text"
-                      className="input"
-                      style={{ fontFamily: 'var(--font-mono)' }}
-                      placeholder="Cron (分 时 日 月 周)"
-                      value={policyForm.cronExpression}
-                      onChange={(e) => setPolicyForm({ ...policyForm, cronExpression: e.target.value, cronPreset: 'custom' })}
-                      required
-                    />
-                  </div>
-                </div>
+                <BackupScheduleField
+                  value={policyForm.schedule}
+                  onChange={schedule => setPolicyForm({ ...policyForm, scheduleType: 'CRON', schedule })}
+                />
 
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.8rem' }}>
                   <div>

@@ -2,18 +2,20 @@ package codex
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/ai-employee-platform/workstation/internal/runtimeenv"
 	"io"
 	"os/exec"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/ai-employee-platform/workstation/internal/acp"
+	"github.com/ai-employee-platform/workstation/internal/runtimeenv"
 	"github.com/ai-employee-platform/workstation/internal/tokenusage"
 )
 
@@ -37,6 +39,8 @@ type appServerSession struct {
 	nextID         int
 	pending        map[int]chan rpcMsg
 	threadID       string
+	native         NativeRun
+	lost           bool
 	reply          strings.Builder
 	commentaryID   string
 	toolCompleted  bool
@@ -118,6 +122,9 @@ func (s *appServerSession) Start(ctx context.Context) error {
 		return err
 	}
 	cmd := exec.Command(s.bin, "app-server", "--listen", "stdio://")
+	if RelayExecutable != "" {
+		cmd = exec.Command(RelayExecutable, "internal-codex-relay", s.bin)
+	}
 	// Windows services otherwise inherit System32. The app-server process and
 	// its sandbox helpers must start from the same workspace as thread/start.
 	cmd.Dir = s.workspace
@@ -130,13 +137,30 @@ func (s *appServerSession) Start(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	cmd.Stderr = io.Discard
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("启动 Codex app-server 失败: %w", err)
 	}
 	s.cmd = cmd
 	s.stdin = in
-	go s.read(out)
+	reader := bufio.NewReader(out)
+	pid := cmd.Process.Pid
+	if RelayExecutable != "" {
+		timer := time.AfterFunc(30*time.Second, func() { _ = out.Close() })
+		line, err := reader.ReadString('\n')
+		timer.Stop()
+		pid, _ = strconv.Atoi(strings.TrimSpace(line))
+		if err != nil || pid <= 0 {
+			_ = s.Stop(ctx)
+			return errors.New("无法获取 Codex 进程标识")
+		}
+	}
+	stamp, err := processStamp(pid, "")
+	if err != nil || stamp == "" {
+		_ = s.Stop(ctx)
+		return errors.New("无法验证 Codex 进程启动时间")
+	}
+	s.native = NativeRun{PID: pid, Stamp: stamp}
+	go s.read(reader)
 
 	if _, err := s.request(ctx, "initialize", map[string]any{
 		"clientInfo":   map[string]any{"name": "aew", "version": "0"},
@@ -190,7 +214,8 @@ func (s *appServerSession) Send(ctx context.Context, input []byte) (string, erro
 		}
 		var body struct {
 			Thread struct {
-				ID string `json:"id"`
+				ID   string `json:"id"`
+				Path string `json:"path"`
 			} `json:"thread"`
 		}
 		_ = json.Unmarshal(res, &body)
@@ -199,6 +224,8 @@ func (s *appServerSession) Send(ctx context.Context, input []byte) (string, erro
 		}
 		s.mu.Lock()
 		s.threadID = body.Thread.ID
+		s.native.Thread = body.Thread.ID
+		s.native.Path = body.Thread.Path
 	}
 	tid := s.threadID
 	s.reply.Reset()
@@ -211,14 +238,38 @@ func (s *appServerSession) Send(ctx context.Context, input []byte) (string, erro
 		UsageStatus: tokenusage.StatusPending,
 	}
 	s.turnDone = make(chan struct{})
+	run := s.native
+	run.Requested = time.Now()
 	s.mu.Unlock()
+	hook, _ := ctx.Value(recoveryKey{}).(*Recovery)
+	if hook != nil {
+		if err := hook.Save(run); err != nil {
+			return "", fmt.Errorf("记录 Codex 线程失败: %w", err)
+		}
+	}
 
+	if RelayExecutable != "" {
+		var until int64
+		if deadline, ok := ctx.Deadline(); ok {
+			until = deadline.UnixMilli()
+		}
+		if err := s.write(map[string]int64{"aew_deadline_ms": until}); err != nil {
+			_ = s.Stop(ctx)
+			return "", err
+		}
+	}
 	res, err := s.request(ctx, "turn/start", map[string]any{
 		"threadId":     tid,
 		"input":        turnInput(ctx, string(input)),
 		"outputSchema": jobResultSchema,
 	})
 	if err != nil {
+		s.mu.Lock()
+		lost := s.lost
+		s.mu.Unlock()
+		if ctx.Err() == nil && hook != nil && (lost || strings.Contains(err.Error(), "turn/start 超时") || errors.Is(err, io.ErrClosedPipe)) {
+			return s.recoverTurn(ctx, hook, run, err.Error())
+		}
 		_ = s.Stop(context.Background())
 		return "", err
 	}
@@ -230,41 +281,122 @@ func (s *appServerSession) Send(ctx context.Context, input []byte) (string, erro
 	_ = json.Unmarshal(res, &started)
 	s.mu.Lock()
 	s.activeTurn = started.Turn.ID
+	run.Turn = started.Turn.ID
 	done := s.turnDone
 	s.mu.Unlock()
+	if hook != nil {
+		if err := hook.Save(run); err != nil {
+			hook.Disconnected("保存 Codex 回合失败：" + err.Error())
+		}
+	}
 
-	select {
-	case <-ctx.Done():
-		_ = s.Stop(context.Background())
-		return "", ctx.Err()
-	case <-done:
+	var probe <-chan struct{}
+	if hook != nil {
+		probe = hook.Probe
+	}
+	reader := nativeReader{run: run}
+waiting:
+	for {
+		select {
+		case <-ctx.Done():
+			_ = s.Stop(context.Background())
+			return "", ctx.Err()
+		case <-done:
+			break waiting
+		case <-probe:
+			result, _ := reader.scan()
+			select {
+			case <-done:
+				break waiting
+			default:
+			}
+			if result != nil {
+				return s.finishRecovered(hook, result)
+			}
+			if reader.active && hook.Progress != nil {
+				hook.Progress()
+			}
+		}
 	}
 	s.mu.Lock()
 	reply := s.reply.String()
 	turnErr := s.turnErr
+	lost := s.lost
 	s.mu.Unlock()
+	if lost && turnErr != "" && hook != nil && ctx.Err() == nil {
+		return s.recoverTurn(ctx, hook, run, turnErr)
+	}
 	if turnErr != "" {
 		return "", errors.New(turnErr)
 	}
 	return s.parseJobResult(reply)
 }
 
+func (s *appServerSession) recoverTurn(ctx context.Context, hook *Recovery, run NativeRun, reason string) (string, error) {
+	hook.Disconnected(reason)
+	last := run.Requested
+	result := WaitNative(ctx, run, func(at time.Time) {
+		if !at.After(last) {
+			return
+		}
+		last = at
+		if hook.Progress != nil {
+			hook.Progress()
+		}
+		select {
+		case s.events <- acp.Event{Type: "agent_progress"}:
+		default:
+		}
+	})
+	return s.finishRecovered(hook, result)
+}
+
+func (s *appServerSession) finishRecovered(hook *Recovery, result *NativeResult) (string, error) {
+	defer s.Stop(context.Background())
+	hook.Result = result
+	if result.Usage.HasAny() {
+		s.mu.Lock()
+		s.lastUsage = result.Usage
+		s.mu.Unlock()
+	}
+	return result.Reply, result.Err
+}
+
+func (s *appServerSession) disconnect(reason string) {
+	s.mu.Lock()
+	s.lost = true
+	s.mu.Unlock()
+	s.failWaiters(reason)
+}
+
 func (s *appServerSession) Stop(_ context.Context) error {
+	s.stopWithReason("Codex 会话已停止")
+	return nil
+}
+
+func (s *appServerSession) stopWithReason(reason string) {
 	s.mu.Lock()
 	s.ready = false
 	in := s.stdin
 	cmd := s.cmd
+	native := s.native
 	s.stdin, s.cmd = nil, nil
 	s.mu.Unlock()
-	s.failWaiters("Codex 会话已停止")
+	s.failWaiters(reason)
 	if in != nil {
 		_ = in.Close()
 	}
 	if cmd != nil && cmd.Process != nil {
-		_ = cmd.Process.Kill()
-		_ = cmd.Wait()
+		if native.PID > 0 && native.PID != cmd.Process.Pid {
+			_ = native.Stop()
+			timer := time.AfterFunc(5*time.Second, func() { _ = cmd.Process.Kill() })
+			_ = cmd.Wait()
+			timer.Stop()
+		} else {
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+		}
 	}
-	return nil
 }
 
 // Stopping or losing the app-server must release both RPC and turn waiters.
@@ -301,6 +433,7 @@ func (s *appServerSession) request(ctx context.Context, method string, params an
 	s.pending[id] = ch
 	s.mu.Unlock()
 	if err := s.write(map[string]any{"id": id, "method": method, "params": params}); err != nil {
+		s.disconnect(err.Error())
 		return nil, err
 	}
 	select {
@@ -342,13 +475,61 @@ func (s *appServerSession) write(v any) error {
 	return err
 }
 
+const maxRPCMessage = 64 << 20
+
+// Codex 的 turn/diff/updated 会重复发送本轮累计 diff。平台不使用这份内容，
+// 按行分段读完即可，避免每次写文件都在内存中复制并解析整份 diff。
+func readRPCLine(r *bufio.Reader) ([]byte, error) {
+	var line []byte
+	skip := false
+	for {
+		part, err := r.ReadSlice('\n')
+		if err != nil && err != bufio.ErrBufferFull && err != io.EOF {
+			return nil, err
+		}
+		if len(line) == 0 && !skip {
+			prefix := bytes.TrimSpace(part)
+			skip = bytes.HasPrefix(prefix, []byte(`{"method":"turn/diff/updated",`)) ||
+				bytes.HasPrefix(prefix, []byte(`{"jsonrpc":"2.0","method":"turn/diff/updated",`))
+		}
+		if !skip {
+			if len(line)+len(part) > maxRPCMessage {
+				return nil, fmt.Errorf("单条 Codex 消息超过 %d MiB，正在核实回合结果", maxRPCMessage>>20)
+			}
+			if len(line) == 0 && err == nil {
+				return part, nil
+			}
+			line = append(line, part...)
+		}
+		if err == bufio.ErrBufferFull {
+			continue
+		}
+		if err == io.EOF && len(line) == 0 {
+			return nil, io.EOF
+		}
+		return line, nil
+	}
+}
+
 func (s *appServerSession) read(out io.Reader) {
-	defer s.failWaiters("Codex 连接已断开")
-	sc := bufio.NewScanner(out)
-	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
-	for sc.Scan() {
+	r := bufio.NewReaderSize(out, 64*1024)
+	for {
+		line, err := readRPCLine(r)
+		if err != nil {
+			// 保留进程并排空输出，防止管道写满阻塞原回合。
+			if err == io.EOF {
+				s.disconnect("Codex 连接已断开（进程输出已关闭）")
+			} else {
+				s.disconnect("读取 Codex 消息失败：" + err.Error())
+				_, _ = io.Copy(io.Discard, r)
+			}
+			return
+		}
+		if len(line) == 0 {
+			continue
+		}
 		var msg rpcMsg
-		if json.Unmarshal(sc.Bytes(), &msg) != nil {
+		if json.Unmarshal(line, &msg) != nil {
 			continue
 		}
 		if msg.ID != 0 && msg.Method == "" {
@@ -572,6 +753,14 @@ func compactApprovalDetail(value string, maxRunes int) string {
 }
 
 func (s *appServerSession) onNotify(msg rpcMsg) {
+	// 长命令输出和工具进度只刷新空闲计时，不将原始内容发送给用户。
+	switch msg.Method {
+	case "item/commandExecution/outputDelta", "item/fileChange/outputDelta", "item/mcpToolCall/progress":
+		select {
+		case s.events <- acp.Event{Type: "agent_progress"}:
+		default:
+		}
+	}
 	// 转发面向用户的回复增量，并把工具阶段压缩成不含参数/输出的状态摘要。
 	if msg.Method == "item/agentMessage/delta" || msg.Method == "item/agent_message/delta" {
 		var d struct{ ItemID, Delta string }
@@ -582,6 +771,11 @@ func (s *appServerSession) onNotify(msg rpcMsg) {
 			if commentary {
 				select {
 				case s.events <- acp.Event{Type: "assistant_delta", Payload: []byte(d.Delta)}:
+				default:
+				}
+			} else if d.Delta != "" {
+				select {
+				case s.events <- acp.Event{Type: "agent_progress"}:
 				default:
 				}
 			}

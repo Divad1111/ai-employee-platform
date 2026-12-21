@@ -71,13 +71,13 @@ func (d Deps) handleDashboard(w http.ResponseWriter, r *http.Request, sess *auth
 	activeJobs := make([]any, 0)
 	for _, j := range jobs {
 		st := string(j.Status)
-		if st == job.StatusFailed || st == job.StatusTimeout || st == job.StatusUnknown {
+		if st == job.StatusFailed || st == job.StatusTimeout || st == job.StatusBlocked {
 			errors++
 		}
 		if st == job.StatusRunning || st == job.StatusStarting || st == job.StatusWaitingApproval {
 			busy++
 		}
-		if st != job.StatusSuccess && st != job.StatusFailed && st != job.StatusCancelled && st != job.StatusTimeout {
+		if !j.Terminal() {
 			active++
 			if len(activeJobs) < 20 {
 				activeJobs = append(activeJobs, map[string]any{

@@ -2,7 +2,7 @@
 .SYNOPSIS
 为首次安装生成 .env，使用 Windows 内置随机数生成器，不依赖 Python 或 OpenSSL。
 .EXAMPLE
-.\generate-env.ps1 -Domain employee.example.com -ServerImage aie-control-plane:local -AdminImage aie-admin:local
+.\generate-env.ps1 -Domain employee.example.com -ServerImage ghcr.io/example/control-plane@sha256:<64-hex> -AdminImage ghcr.io/example/admin@sha256:<64-hex>
 #>
 [CmdletBinding()]
 param(
@@ -14,6 +14,8 @@ param(
 
     [Parameter(Mandatory = $true)]
     [string]$AdminImage,
+
+    [switch]$AllowMutableTags,
 
     [ValidateNotNullOrEmpty()]
     [string]$Output
@@ -39,6 +41,9 @@ foreach ($label in $Domain.Split('.')) {
 foreach ($reference in @($ServerImage, $AdminImage)) {
     if ($reference -notmatch '\A[A-Za-z0-9][A-Za-z0-9._:/@-]*\z') {
         throw 'Invalid image reference: use an image name with a tag or digest.'
+    }
+    if (-not $AllowMutableTags -and $reference -notmatch '@sha256:[0-9a-fA-F]{64}\z') {
+        throw 'Production image references must use repository@sha256:digest. Use -AllowMutableTags only for local builds or offline imports.'
     }
 }
 

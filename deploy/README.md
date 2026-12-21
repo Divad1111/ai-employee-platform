@@ -6,15 +6,20 @@
 
 部署目录需要 `docker-compose.yml`、`.env`，使用内置 HTTPS 网关时还需要 `Caddyfile`。模板中的镜像、域名、随机密码和三组独立密钥必须配置，不能只复制模板后按原样启动。
 
-使用系统 Shell 生成新配置（macOS/Linux/群晖需 OpenSSL），无需 Python；替换为实际域名和已发布版本：
+在线部署需要 Node.js 22 或更高版本、Cosign、Docker Compose 和同一版本的 `verify-images.mjs`。将 GitHub Release 中的 `images.json` 与 `images.sigstore.json` 放到 `deploy` 目录。首次安装先核对目标仓库、工作流及版本标签，按实际发布版本替换 `vX.Y.Z`，保留仓库名的大小写。
 
 ```bash
 cd deploy
-AIE_VERSION='vX.Y.Z'
+IDENTITY='https://github.com/Divad1111/ai-employee-platform/.github/workflows/docker-publish.yml@refs/tags/vX.Y.Z'
+node verify-images.mjs --identity "$IDENTITY" --show
+
+# 首次安装时将下面两个占位符分别替换为上一步输出的完整镜像引用
 sh ./generate-env.sh --domain employee.example.com \
-  --server-image "ghcr.io/divad1111/ai-employee-platform/control-plane:${AIE_VERSION}" \
-  --admin-image "ghcr.io/divad1111/ai-employee-platform/admin:${AIE_VERSION}"
+  --server-image '<AIE_CONTROL_PLANE_IMAGE 的值>' \
+  --admin-image '<AIE_ADMIN_IMAGE 的值>'
 ```
+
+其余三个依赖镜像留空时使用配套 Compose 文件内的固定摘要。已有部署保留原有密钥，只更新镜像配置。通过分支手动发布时，身份末尾应为实际工作流的 `@refs/heads/分支名`，优先选用独立的版本标签。
 
 Windows 使用内置 PowerShell 运行 `generate-env.ps1 -Domain ... -ServerImage ... -AdminImage ...`，无需 Python 或 OpenSSL，完整 PowerShell/CMD 命令见配置手册。两个原生脚本都不覆盖已有 `.env`，保留配置间空行；Shell 新文件权限为 0600，Windows 设置专用 ACL。数据库密码生产至少 20 字符；`AIE_SECRET_MASTER_KEY`、`AIE_BACKUP_MASTER_KEY`、`AIE_SETUP_TOKEN` 各至少 32 字符且不得复用。生成器统一生成独立的 64 字符随机文本。
 
@@ -22,9 +27,11 @@ Windows 使用内置 PowerShell 运行 `generate-env.ps1 -Domain ... -ServerImag
 
 `AIE_PUBLIC_SERVER_URL` 只声明客户端的 HTTPS 地址，不创建监听或签发证书；`AIE_HTTP_PORT` / `AIE_ADMIN_PORT` 是回环 HTTP 后端。
 
-- **内置 Caddy**：配置 `AIE_DOMAIN`、`AIE_PUBLIC_SERVER_URL`，确认宿主机 80/443 可用，使用 `--profile public` 启动。公网域名需正确 DNS/证书验证条件；内网 IP 使用本地 CA，客户端需安装根证书，详见完整手册。
+- **内置 Caddy**：配置 `AIE_DOMAIN`、`AIE_PUBLIC_SERVER_URL`，确认宿主机 80/443 可用，在线验签启动时加 `--public`，本地 Compose 使用 `--profile public`。公网域名需正确 DNS/证书验证条件；内网 IP 使用本地 CA，客户端需安装根证书，详见完整手册。
 - **已有 HTTPS 代理**：不启动 gateway。将 `/api/*`、`/mcp` 转发至回环 API 端口，其余路径转发至回环 Admin 端口；保留 Host、正确覆盖转发头，并按真实代理来源配置 `AIE_TRUSTED_PROXIES`。不同宿主机上的代理不能直接访问这些回环端口。
-- **远程工作站**：默认 `AIE_GRPC_BIND_IP=127.0.0.1` 只允许本机连接；改成服务器内网 IP，并限制防火墙允许的工作站来源。HTTPS gateway 不代理 gRPC。
+- **远程工作站**：默认 `AIE_GRPC_BIND_IP=127.0.0.1` 只允许本机连接。改成服务器内网 IP 时，必须同时设置 `AIE_GRPC_ALLOWED_CIDRS`，例如 `192.168.4.0/24`，并在宿主机防火墙中只允许这些工作站来源访问 9090。控制面进程会在 TLS 握手前丢弃其他来源，HTTPS gateway 不代理 gRPC。
+
+控制面会校验实际 TCP 来源。NAT 或代理隐藏来源时，在转发前限制来源，不要把共享代理地址作为全部工作站的放行依据。非回环绑定缺少允许网段时启动失败。工作站按连接地址校验证书 SAN，默认涵盖公共 URL 的主机、具体绑定 IP 和本机地址。使用独立域名时加设 `AIE_GRPC_CERT_HOST=grpc.example.com`，重建控制面后再升级工作站。
 
 例如以下是网络配置片段，镜像和密钥配置仍须保留：
 
@@ -32,6 +39,7 @@ Windows 使用内置 PowerShell 运行 `generate-env.ps1 -Domain ... -ServerImag
 AIE_HTTP_PORT=9080
 AIE_ADMIN_PORT=9088
 AIE_GRPC_PORT=9090
+AIE_GRPC_ALLOWED_CIDRS=192.168.4.0/24
 AIE_GRPC_BIND_IP=192.168.4.243
 AIE_ENV=production
 AIE_SEED_DEMO=0
@@ -46,12 +54,13 @@ AIE_DOMAIN=192.168.4.243
 在线镜像部署，使用内置网关：
 
 ```bash
-docker compose --profile public pull
-docker compose --profile public up -d
+node verify-images.mjs --identity "$IDENTITY" --up --public
 docker compose --profile public ps -a
 ```
 
-已有 HTTPS 代理时省略 `--profile public`。源码构建需将业务镜像引用设为本地构建标签，并使用覆盖文件：
+验签脚本按服务核对镜像摘要，并检查每个镜像在 amd64 和 arm64 上的 SPDX 组件清单。签名来自项目发布工作流，覆盖整个清单。第三方镜像没有单独验证上游厂商签名。固定摘要后，安全更新需要主动更新摘要并重新发布。直接运行 Compose 会跳过验签。已有 HTTPS 代理时省略 `--public`。
+
+源码构建或离线导入时，生成配置需显式添加 `--allow-mutable-tags`（PowerShell 用 `-AllowMutableTags`）。这两种方式不使用在线发布清单。源码构建需将业务镜像引用设为本地构建标签，并使用覆盖文件：
 
 ```bash
 docker compose -f docker-compose.yml -f docker-compose.build.yml --profile public up --build -d
@@ -103,12 +112,11 @@ ARM64 使用对应包；多版本目录填写完整文件名，或逐文件循�
 
 ## 更新与维护
 
-升级前备份数据库、`data/server`、`.env` 和网关卷；保留数据库密码、CA、Secret/备份主密钥。在线部署将业务镜像改成核验后的版本/digest，再拉取重建；离线先导入、打版本标签、更新镜像引用，再重建，无需在线 `pull`。旧安全版本升级先完成上文链接的迁移，数据库自动迁移不会替你轮换密码和加密密钥。
+升级前备份数据库、`data/server`、`.env` 和网关卷；保留数据库密码、CA、Secret/备份主密钥。在线部署将业务镜像改成新版本签名清单中的摘要，更新上面的 IDENTITY 后再拉取重建；离线先导入、打版本标签、更新镜像引用，再重建，无需在线 `pull`。旧安全版本升级先完成上文链接的迁移，数据库自动迁移不会替你轮换密码和加密密钥。
 
 ```bash
 # 内置网关在线部署；已有代理省略 --profile public
-docker compose --profile public pull
-docker compose --profile public up -d
+node verify-images.mjs --identity "$IDENTITY" --up --public
 docker compose logs --tail=100 migrate control-plane gateway
 
 # 在 deploy 目录查看迁移状态和转储数据库

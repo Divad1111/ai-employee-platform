@@ -24,6 +24,7 @@ import {
 } from '../api/automation'
 import { IconClock, IconMaximize, IconMinimize, IconPlus, IconRefresh, IconTrash, IconPlug } from '../components/Icons'
 import { ConfirmDialog } from '../components/ConfirmDialog'
+import { formatJobLimit, JobTimeoutField } from '../components/JobTimeoutField'
 import { SearchableSelect } from '../components/SearchableSelect'
 import { usePerm } from '../stores/permissions'
 import { copyToClipboard } from '../lib/clipboard'
@@ -267,8 +268,46 @@ type TabProps = {
   onError: (s: string) => void
 }
 
+function RuleTimeoutEditor({ rule, tab }: { rule: Automation; tab: TabProps }) {
+  const [draft, setDraft] = useState<string | null>(null)
+  const [saving, setSaving] = useState(false)
+
+  async function save(event: FormEvent) {
+    event.preventDefault()
+    setSaving(true)
+    try {
+      await updateAutomation(rule.id, { timeout_sec: Number(draft) })
+      await tab.onReload()
+      setDraft(null)
+      tab.onMsg('执行时限已更新，下次创建任务时生效')
+    } catch (err) {
+      tab.onError(err instanceof Error ? err.message : '保存执行时限失败')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  if (draft === null || !tab.canEdit(rule)) {
+    return (
+      <div className="table-actions">
+        <span>单次任务 · {formatJobLimit(rule.timeout_sec)}</span>
+        {tab.canEdit(rule) && <button type="button" className="btn-ghost btn-sm" onClick={() => setDraft(String(rule.timeout_sec || ''))}>调整时限</button>}
+      </div>
+    )
+  }
+  return (
+    <form className="stack-form" onSubmit={save}>
+      <JobTimeoutField value={draft} onChange={setDraft} />
+      <div className="table-actions">
+        <button type="submit" className="btn-sm" disabled={saving}>保存时限</button>
+        <button type="button" className="btn-ghost btn-sm" disabled={saving} onClick={() => setDraft(null)}>取消</button>
+      </div>
+    </form>
+  )
+}
+
 const RUN_LABEL: Record<string, string> = {
-  triggered: '已触发', job_created: '已创建任务', success: '成功', failed: '失败', skipped: '已跳过',
+  triggered: '已触发', job_created: '已创建任务', success: '成功', failed: '失败', blocked: '任务受阻', timeout: '已超时', skipped: '已跳过',
 }
 
 function RunHistory({ id, version = 0 }: { id: string; version?: number }) {
@@ -312,6 +351,7 @@ function CronTab(props: TabProps) {
   const [month, setMonth] = useState(1)
   const [expr, setExpr] = useState('0 9 * * *')
   const [chatId, setChatId] = useState('')
+  const [timeoutSec, setTimeoutSec] = useState('')
   const [runsOf, setRunsOf] = useState<string | null>(null)
   const [editing, setEditing] = useState<Automation | null>(null)
   const [saving, setSaving] = useState(false)
@@ -347,6 +387,7 @@ function CronTab(props: TabProps) {
     setEmployeeId(item?.employee_id ?? '')
     setPrompt(item?.prompt ?? '')
     setChatId(item?.notify_chat_id ?? '')
+    setTimeoutSec(String(item?.timeout_sec || ''))
     setPreset(useExpr ? 'custom' : values.preset)
     setHour(values.hour)
     setMinute(values.minute)
@@ -378,6 +419,7 @@ function CronTab(props: TabProps) {
         employee_id: employeeId,
         prompt,
         notify_chat_id: chatId.trim(),
+        timeout_sec: Number(timeoutSec),
         trigger_config: {
           preset, expr: previewExpr,
           hour: preset !== 'custom' ? hour : undefined,
@@ -576,6 +618,7 @@ function CronTab(props: TabProps) {
               飞书通知 Chat ID
               <input value={chatId} onChange={(e) => setChatId(e.target.value)} placeholder="oc_xxx，留空使用员工的飞书绑定" />
             </label>
+            <JobTimeoutField value={timeoutSec} onChange={setTimeoutSec} />
             <button type="submit" disabled={saving}>{saving ? '保存中…' : editing ? '保存修改' : '创建定时任务'}</button>
           </form>
         </div>
@@ -598,6 +641,7 @@ function CronTab(props: TabProps) {
               <span>{props.empMap[a.employee_id] || a.employee_id}</span>
               <span><IconClock size={14} /> {describeCron(a.trigger_config)}</span>
               <span>{timeZoneLabel(a.timezone || localTimeZone())}</span>
+              <span>{formatJobLimit(a.timeout_sec)}</span>
             </div>
             <p className="auto-prompt">{a.prompt}</p>
             <div className="table-actions">
@@ -671,6 +715,7 @@ function CalendarTab(props: TabProps) {
   const [runClock, setRunClock] = useState('09:00')
   const [newName, setNewName] = useState('默认日历')
   const [chatId, setChatId] = useState('')
+  const [timeoutSec, setTimeoutSec] = useState('')
 
   // 只认日历类型，避免切 Tab 瞬间复用定时/Webhook 列表 ID
   const calendarAutos = useMemo(
@@ -739,6 +784,7 @@ function CalendarTab(props: TabProps) {
     const res = await createAutomation({
       name: newName || '默认日历',
       trigger_type: 'calendar',
+      timeout_sec: Number(timeoutSec),
       notify_chat_id: chatId,
       timezone: localTimeZone(),
       trigger_config: {},
@@ -855,6 +901,7 @@ function CalendarTab(props: TabProps) {
                 新日历名称
                 <input value={newName} onChange={(e) => setNewName(e.target.value)} placeholder="默认日历" />
               </label>
+              <JobTimeoutField value={timeoutSec} onChange={setTimeoutSec} />
               <label>
                 飞书 Chat ID
                 <input value={chatId} onChange={(e) => setChatId(e.target.value)} placeholder="oc_xxx，留空使用员工的飞书绑定" />
@@ -863,6 +910,7 @@ function CalendarTab(props: TabProps) {
           )}
         </div>
 
+        {current && <RuleTimeoutEditor key={current.id} rule={current} tab={props} />}
         <div className="auto-cal-grid">
           {['日', '一', '二', '三', '四', '五', '六'].map((d) => (
             <div key={d} className="auto-cal-dow">
@@ -998,6 +1046,7 @@ function WebhookTab(props: TabProps) {
   const [employeeId, setEmployeeId] = useState('')
   const [prompt, setPrompt] = useState('')
   const [chatId, setChatId] = useState('')
+  const [timeoutSec, setTimeoutSec] = useState('')
   const [ipList, setIpList] = useState('')
   const [rate, setRate] = useState(60)
   const [secretBanner, setSecretBanner] = useState<{
@@ -1023,6 +1072,7 @@ function WebhookTab(props: TabProps) {
       const res = await createAutomation({
         name,
         trigger_type: 'webhook',
+        timeout_sec: Number(timeoutSec),
         employee_id: employeeId,
         prompt,
         notify_chat_id: chatId,
@@ -1047,6 +1097,7 @@ function WebhookTab(props: TabProps) {
       props.onMsg('Webhook 已创建，请立即复制下方密钥（刷新后不可再查看明文）')
       setName('')
       setPrompt('')
+      setTimeoutSec('')
       props.onReload()
     } catch (err) {
       props.onError(err instanceof Error ? err.message : '创建失败')
@@ -1167,6 +1218,7 @@ function WebhookTab(props: TabProps) {
               飞书 Chat ID
               <input value={chatId} onChange={(e) => setChatId(e.target.value)} placeholder="oc_xxx，留空使用员工的飞书绑定" />
             </label>
+            <JobTimeoutField value={timeoutSec} onChange={setTimeoutSec} />
             <label>
               IP 白名单（逗号分隔，可留空）
               <input value={ipList} onChange={(e) => setIpList(e.target.value)} placeholder="203.0.113.0/24" />
@@ -1282,6 +1334,7 @@ function WebhookTab(props: TabProps) {
               </div>
               {open && (
                 <div className="auto-hook-detail">
+                  <RuleTimeoutEditor rule={a} tab={props} />
                   <div>
                     <strong>Prompt</strong>
                     <pre className="mono">{a.prompt || '—'}</pre>

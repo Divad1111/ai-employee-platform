@@ -10,7 +10,7 @@ import (
 )
 
 func TestRichTaskCardKeepsControlsAndCurrentReply(t *testing.T) {
-	c := &Conversation{ID: "tc-1", CurrentJobID: "JOB-1", EmployeeName: "测试员", Status: job.StatusRunning}
+	c := &Conversation{ID: "tc-1", CurrentJobID: "JOB-1", EmployeeID: "EMP-1", EmployeeName: "测试员", Status: job.StatusRunning}
 	messages := []Message{
 		{JobID: "JOB-1", Role: "user", Content: "检查字段"},
 		{JobID: "JOB-0", Role: "assistant", Content: "不可混入的历史回复"},
@@ -18,6 +18,9 @@ func TestRichTaskCardKeepsControlsAndCurrentReply(t *testing.T) {
 	}
 	steps := []Activity{{JobID: "JOB-1", Content: "读取文件"}}
 	card := BuildCard(c, messages, steps)
+	if card.Header.Title.Content != "测试员(EMP-1) · 任务" {
+		t.Fatal(card.Header.Title.Content)
+	}
 	data := card.MustJSON()
 	if !json.Valid([]byte(data)) || len(data) > 29000 || card.Schema != "2.0" || card.Elements != nil ||
 		strings.Contains(data, "历史回复") || !strings.Contains(data, "完整结果") {

@@ -29,10 +29,10 @@ func TestDaemonIPCPipeline(t *testing.T) {
 	})
 	go func() { _ = d.Run(ctx) }()
 	deadline := time.Now().Add(3 * time.Second)
-	for !d.Ready && time.Now().Before(deadline) {
+	for !d.Ready.Load() && time.Now().Before(deadline) {
 		time.Sleep(20 * time.Millisecond)
 	}
-	if !d.Ready {
+	if !d.Ready.Load() {
 		t.Fatal("daemon 未 ready")
 	}
 	cli := &ipc.Client{Transport: tr}

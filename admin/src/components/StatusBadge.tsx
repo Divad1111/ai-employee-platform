@@ -12,6 +12,7 @@ const STATUS_MAP: Record<string, { label: string; type: 'success' | 'warning' | 
   ACTIVE: { label: '有效', type: 'success' },
   DISABLED: { label: '已停用', type: 'neutral' },
   REVOKED: { label: '已吊销', type: 'danger' },
+  JOB_UNKNOWN: { label: '状态确认中', type: 'warning' },
   UNKNOWN: { label: '未知状态', type: 'neutral' },
 
   // 任务 (Job) 状态

@@ -171,7 +171,7 @@ func (s *PostgresEmployeeStore) Delete(ctx context.Context, id string) error {
 		}
 		return err
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT status FROM jobs WHERE employee_id = $1 ORDER BY id FOR UPDATE`, id)
+	rows, err := tx.QueryContext(ctx, `SELECT status FROM jobs WHERE employee_id = $1 AND (status <> 'BLOCKED' OR completed_at IS NULL) ORDER BY id FOR UPDATE`, id)
 	if err != nil {
 		return err
 	}

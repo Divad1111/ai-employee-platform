@@ -25,7 +25,7 @@ func TestSchedulerCarriesInputManifestAndTypedSessionSettings(t *testing.T) {
 	e, _ = emps.StartNewSession(ctx, e.ID, "user", "")
 	jobs := job.NewService(job.NewMemoryStore(), aud, bus)
 	f := input.File{SHA256: strings.Repeat("a", 64), Name: "image.png", MIMEType: "image/png", Size: 100}
-	j, _, err := jobs.Create(ctx, job.CreateInput{EmployeeID: e.ID, WorkspaceID: "W1", IdempotencyKey: "with-input", Prompt: "inspect", InputAttachments: []input.File{f}}, "user", "")
+	j, _, err := jobs.Create(ctx, job.CreateInput{EmployeeID: e.ID, WorkspaceID: "W1", IdempotencyKey: "with-input", Prompt: "inspect", InputAttachments: []input.File{f}, TimeoutSec: 7200}, "user", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -40,13 +40,14 @@ func TestSchedulerCarriesInputManifestAndTypedSessionSettings(t *testing.T) {
 	}
 	var payload struct {
 		InputAttachments    []input.File `json:"input_attachments"`
+		TimeoutSec          int          `json:"timeout_sec"`
 		SessionGeneration   int64        `json:"session_generation"`
 		ResetSessionContext bool         `json:"reset_session_context"`
 	}
 	if err := json.Unmarshal([]byte(pusher.cmds[0].PayloadJson), &payload); err != nil {
 		t.Fatal(err)
 	}
-	if len(payload.InputAttachments) != 1 || payload.InputAttachments[0] != f || payload.SessionGeneration != 1 || !payload.ResetSessionContext {
+	if payload.TimeoutSec != 7200 || len(payload.InputAttachments) != 1 || payload.InputAttachments[0] != f || payload.SessionGeneration != 1 || !payload.ResetSessionContext {
 		t.Fatalf("start payload lost input/session settings: %+v", payload)
 	}
 }

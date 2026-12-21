@@ -34,7 +34,7 @@ func commandPendingFiles(s *Service, ctx context.Context, ev IncomingEvent, _ st
 		} else {
 			b.WriteString("\n**最近任务已使用的附件 (自己在当前会话, 最多 5 条任务):**\n")
 			for _, j := range jobs {
-				fmt.Fprintf(&b, "\n`%s` · %s\n", j.JobID, j.EmployeeName)
+				fmt.Fprintf(&b, "\n`%s` · %s\n", j.JobID, FormatEmployee(j.EmployeeName, j.EmployeeID))
 				for _, file := range j.Files {
 					fmt.Fprintf(&b, "• %s (%d 字节)\n", file.Name, file.Size)
 				}

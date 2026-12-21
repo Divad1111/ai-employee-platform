@@ -31,8 +31,8 @@ type AttachmentHistory interface {
 }
 
 type AttachmentJob struct {
-	JobID, EmployeeName string
-	Files               []input.File
+	JobID, EmployeeID, EmployeeName string
+	Files                           []input.File
 }
 
 // ParseAttachments extracts post resources and standalone image/files.

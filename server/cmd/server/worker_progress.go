@@ -6,6 +6,19 @@ import (
 	"github.com/ai-employee-platform/server/internal/job"
 )
 
+// 仅工作站明确报告的任务时限触发 TIMEOUT。工具自身的请求超时仍属于执行失败。
+func jobFailureStatus(payload map[string]string) string {
+	switch payload["timeout_kind"] {
+	case "idle", "total":
+		return job.StatusTimeout
+	default:
+		if payload["recovered"] == "true" && payload["outcome"] == "BLOCKED" && payload["reply"] != "" && payload["turn_id"] != "" && payload["thread_id"] != "" {
+			return job.StatusBlocked
+		}
+		return job.StatusFailed
+	}
+}
+
 // 连接中断可能丢失 JOB_STARTED。只用已鉴权的 Agent 输出恢复仍在启动的任务。
 func recoverJobStart(ctx context.Context, jobs *job.Service, jobID, wsID, sessionID string, payload map[string]string) *job.Job {
 	kind := payload["kind"]

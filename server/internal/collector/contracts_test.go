@@ -31,10 +31,10 @@ func TestFeishuToolRequestContracts(t *testing.T) {
 		{"list_feishu_busy", "POST", "/calendar/v4/freebusy/list", map[string]any{"time_min": "2026-11-18T09:00:00+08:00", "time_max": "2026-11-18T10:00:00+08:00", "user_open_ids": "ou_alice"}, map[string]any{"user_id": "ou_alice"}},
 		{"create_feishu_event", "POST", "/calendar/v4/calendars/cal/events", map[string]any{"calendar_id": "cal", "summary": "讨论", "start_timestamp": "1800000000", "end_timestamp": "1800003600"}, map[string]any{"summary": "讨论", "start_time": map[string]any{"timestamp": "1800000000"}}},
 		{"list_feishu_calendar_events", "GET", "/calendar/v4/calendars/cal/events", map[string]any{"calendar_id": "cal", "start_time": "1800000000", "page_token": "next"}, nil},
-		{"send_feishu_message", "POST", "/im/v1/messages", map[string]any{"open_id": "ou_bob", "text": "test"}, map[string]any{"receive_id": "ou_bob", "msg_type": "text", "content": `{"text":"test"}`}},
+		{"send_feishu_message", "POST", "/im/v1/messages", map[string]any{"open_id": "ou_bob", "text": "**test**"}, map[string]any{"receive_id": "ou_bob"}},
 		{"send_feishu_group_message", "POST", "/im/v1/messages", map[string]any{"chat_id": "oc_test", "text": "test"}, map[string]any{"receive_id": "oc_test"}},
 		{"send_feishu_card", "POST", "/im/v1/messages", map[string]any{"open_id": "ou_bob", "title": "标题", "content": "正文", "button_url": "https://example.com/wiki"}, map[string]any{"msg_type": "interactive"}},
-		{"reply_feishu_message", "POST", "/im/v1/messages/message/reply", map[string]any{"message_id": "message", "text": "回复"}, map[string]any{"msg_type": "text"}},
+		{"reply_feishu_message", "POST", "/im/v1/messages/message/reply", map[string]any{"message_id": "message", "text": "回复"}, nil},
 		{"search_feishu_user", "POST", "/contact/v3/users/batch_get_id", map[string]any{"emails": "test@example.com"}, map[string]any{"emails": []any{"test@example.com"}}},
 		{"write_feishu_sheet", "PUT", "/sheets/v2/spreadsheets/sheet/values", map[string]any{"spreadsheet_token": "sheet", "range_a1": "tab!A1:B2", "values_json": `[["a","b"],["c","d"]]`}, map[string]any{"valueRange": map[string]any{"range": "tab!A1:B2", "values": []any{[]any{"a", "b"}, []any{"c", "d"}}}}},
 		{"write_feishu_sheet_styles", "PUT", "/sheets/v2/spreadsheets/sheet/styles_batch_update", map[string]any{"spreadsheet_token": "sheet", "styles_json": `[]`}, map[string]any{"data": []any{}}},
@@ -76,7 +76,12 @@ func TestFeishuToolRequestContracts(t *testing.T) {
 							t.Errorf("%s: got %v want %v", k, body[k], want)
 						}
 					}
-					if tc.name == "send_feishu_card" {
+					switch tc.name {
+					case "send_feishu_message", "send_feishu_group_message", "reply_feishu_message":
+						if got := checkCardMarkdown(t, body, false); got != tc.args["text"] || text(body, "uuid") == "" {
+							t.Errorf("unexpected message card: %v", body)
+						}
+					case "send_feishu_card":
 						var card map[string]any
 						if err := json.Unmarshal([]byte(text(body, "content")), &card); err != nil {
 							t.Error(err)

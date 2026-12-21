@@ -33,6 +33,9 @@ func TestPersonalFeishuAccountAndUsernameRecipient(t *testing.T) {
 			}
 			var body map[string]any
 			_ = json.NewDecoder(r.Body).Decode(&body)
+			if got := checkCardMarkdown(t, body, false); got != "review" {
+				t.Errorf("unexpected private card: %s", got)
+			}
 			sent = append(sent, text(body, "receive_id"))
 			okJSON(w, map[string]string{"message_id": "test"})
 		default:

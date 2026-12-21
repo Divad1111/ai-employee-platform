@@ -10,6 +10,24 @@ import (
 	"time"
 )
 
+func checkCardMarkdown(t *testing.T, body map[string]any, webhook bool) string {
+	t.Helper()
+	card := object(body["card"])
+	if !webhook {
+		if err := json.Unmarshal([]byte(text(body, "content")), &card); err != nil {
+			t.Error(err)
+			return ""
+		}
+	}
+	elements := array(object(card["body"])["elements"])
+	if body["msg_type"] != "interactive" || card["schema"] != "2.0" || card["elements"] != nil ||
+		len(elements) == 0 || object(elements[0])["tag"] != "markdown" {
+		t.Errorf("expected a 2.0 Markdown card: %v", body)
+		return ""
+	}
+	return text(object(elements[0]), "content")
+}
+
 func TestNotificationTestUsesSavedOwnerAndDoesNotEnableRules(t *testing.T) {
 	ctx := context.Background()
 	calls := 0
@@ -22,11 +40,10 @@ func TestNotificationTestUsesSavedOwnerAndDoesNotEnableRules(t *testing.T) {
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			t.Fatal(err)
 		}
-		if body["receive_id"] != "oc_alice" || body["msg_type"] != "text" || len(text(body, "uuid")) == 0 {
+		if body["receive_id"] != "oc_alice" || len(text(body, "uuid")) == 0 {
 			t.Error("wrong message recipient or payload")
 		}
-		var content map[string]string
-		if json.Unmarshal([]byte(text(body, "content")), &content) != nil || !strings.Contains(content["text"], "测试通知") || strings.Contains(content["text"], "access-alice") {
+		if md := checkCardMarkdown(t, body, false); !strings.Contains(md, "测试通知") || strings.Contains(text(body, "content"), "access-alice") {
 			t.Error("invalid test content")
 		}
 		okJSON(w, map[string]any{"message_id": "om_test"})
@@ -87,7 +104,7 @@ func TestNotificationWebhookPriorityAndAcknowledgement(t *testing.T) {
 				}
 				var body map[string]any
 				_ = json.NewDecoder(r.Body).Decode(&body)
-				if body["msg_type"] != "text" || !strings.Contains(text(object(body["content"]), "text"), "测试通知") {
+				if !strings.Contains(checkCardMarkdown(t, body, true), "测试通知") {
 					t.Error("incorrect webhook payload")
 				}
 				_, _ = w.Write([]byte(tc.response))
@@ -169,36 +186,15 @@ func TestWikiNotificationSendsInlineHighlights(t *testing.T) {
 					t.Error(err)
 					return
 				}
+				md := checkCardMarkdown(t, req, channel == "webhook")
+				for _, want := range []string{"~~甲~~", "**乙**", "&#60;at", "结尾", "](https://example.com/wiki)"} {
+					if !strings.Contains(md, want) {
+						t.Errorf("missing %q in %s", want, md)
+					}
+				}
 				if channel == "webhook" {
-					card := object(req["card"])
-					elements := array(object(card["body"])["elements"])
-					if req["msg_type"] != "interactive" || card["schema"] != "2.0" || card["elements"] != nil || len(elements) != 1 {
-						t.Error("missing webhook card")
-						return
-					}
-					md := text(object(elements[0]), "content")
-					for _, want := range []string{"~~甲~~", "**乙**", "&#60;at", "结尾", "](https://example.com/wiki)"} {
-						if !strings.Contains(md, want) {
-							t.Errorf("missing %q in %s", want, md)
-						}
-					}
 					okJSON(w, nil)
 					return
-				}
-				var post map[string]struct{ Content notificationBody }
-				if req["msg_type"] != "post" || json.Unmarshal([]byte(text(req, "content")), &post) != nil {
-					t.Error("missing rich post")
-					return
-				}
-				lines := post["zh_cn"].Content
-				if len(lines) < 4 || len(lines[3]) != 4 {
-					t.Errorf("unexpected excerpt: %v", lines)
-					return
-				}
-				line := lines[3]
-				if line[0].Text != "<at id=all>" || line[1].Text != "甲" || strings.Join(line[1].Style, ",") != "lineThrough" ||
-					line[2].Text != "乙" || strings.Join(line[2].Style, ",") != "bold" || line[3].Text != "结尾" {
-					t.Errorf("unexpected highlighting: %v", line)
 				}
 				okJSON(w, map[string]any{"message_id": "om_wiki"})
 			})
