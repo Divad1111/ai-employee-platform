@@ -372,7 +372,7 @@
   },
   {
     "name": "read_feishu_sheet",
-    "description": "按 URL 或 扫描目标 中的文档/工作表名称读取飞书表格行。",
+    "description": "按 URL 或扫描目标名称读取表格行。URL 中的 ?sheet= 或 sheet_id 只读指定工作表。回写前可用 range_a1 实时核对表头、空行和单元格位置。",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -381,6 +381,14 @@
         },
         "name": {
           "type": "string"
+        },
+        "sheet_id": {
+          "type": "string",
+          "description": "工作表 ID，必须与 URL 指定的工作表一致。"
+        },
+        "range_a1": {
+          "type": "string",
+          "description": "提供 URL 时可选，例如 2Tk3C7!A1:Z134 或已指定工作表时的 A1:Z134。返回原始 valueRange.values，不支持 only_mine=true。"
         },
         "only_mine": {
           "type": "boolean"

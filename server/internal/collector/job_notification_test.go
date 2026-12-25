@@ -47,6 +47,103 @@ func TestNoticeIntent(t *testing.T) {
 	}
 }
 
+func TestOwnerCopyRequiresExplicitRecipientAndBoundOwner(t *testing.T) {
+	const prompt = "根据 SVN 的提交人，用数字员工归属的用户身份给他发送一条2.0版本飞书卡片消息，同样的消息也发送一份给数字员工归属的用户。"
+	args := map[string]any{"recipient": "owner", "revision": "r232939", "text": "审核未通过"}
+	for _, other := range []string{cronRequest, "用数字员工归属的用户身份给提交人发送飞书消息", "飞书通知提交人，不要抄送数字员工归属的用户", "能否发送一份给数字员工归属的用户？"} {
+		if _, _, _, err := parseNotice(other, args); err == nil {
+			t.Fatal("unrequested copy", other)
+		}
+	}
+	for _, bad := range []map[string]any{
+		{"recipient": "owner", "username": "bob", "revision": "r232939", "text": "review"},
+		{"recipient": "owner", "text": "review"},
+		{"recipient": "other", "revision": "r232939", "text": "review"},
+	} {
+		if _, _, _, err := parseNotice(prompt, bad); err == nil {
+			t.Fatal(bad)
+		}
+	}
+	ctx := context.Background()
+	s := testService(t, nil)
+	s.PlatformApp = func() (string, string, error) { return "app", "secret", nil }
+	s.UserIDByUsername = func(_ context.Context, name string) (string, error) {
+		if name == "owner_login" {
+			return "alice", nil
+		}
+		return "", ErrNotFound
+	}
+	j := &job.Job{ID: "cron1", EmployeeID: "emp", Source: job.SourceCron, CreatedBy: "alice", Status: job.StatusRunning, Prompt: prompt}
+	sends := 0
+	n := &JobNotifier{
+		Accounts: s,
+		GetJob:   func(context.Context, string) (*job.Job, error) { return j, nil },
+		OwnerUsername: func(_ context.Context, id string) (string, error) {
+			if id != "alice" {
+				t.Fatal(id)
+			}
+			return "owner_login", nil
+		},
+		Audit: func(context.Context, string, string, map[string]string) {},
+		SendCard: func(_ context.Context, owner, app, openID, body, key string) (string, error) {
+			if owner != "alice" || app != "app" || openID != "ou_owner" || body != "SVN r232939\n审核未通过" {
+				t.Fatal(owner, app, openID, body)
+			}
+			sends++
+			return "receipt", nil
+		},
+	}
+	spec := &aiev1.MCPServerSpec{Name: mcpauth.Workflow, Type: "http", Url: "https://example.invalid/mcp", Headers: map[string]string{"Authorization": "test"}}
+	start := &aiev1.StartJobPayload{Prompt: prompt, McpServers: []*aiev1.MCPServerSpec{spec}}
+	if err := n.Prepare(ctx, j, "alice", start, spec.Url); err != nil || !strings.Contains(start.Prompt, `recipient="owner"`) {
+		t.Fatal(err, start.Prompt)
+	}
+	c := &mcpserver.Caller{Kind: "employee", SubjectID: "emp", UserID: "alice", JobGrant: spec.Headers[mcpserver.JobGrantHeader]}
+	if _, err := n.Send(ctx, c, args); err == nil {
+		t.Fatal("unbound owner")
+	}
+	if err := s.Store.Commit(ctx, []Record{record("alice", accountKind, "self", FeishuAccount{AppID: "app", OpenID: "ou_owner"})}); err != nil {
+		t.Fatal(err)
+	}
+	c.UserID = "bob"
+	if _, err := n.Send(ctx, c, args); err == nil {
+		t.Fatal("changed employee owner")
+	}
+	c.UserID = "alice"
+	author := map[string]any{"username": "unbound", "revision": "r232939", "text": "审核未通过"}
+	if _, err := n.Send(ctx, c, author); err == nil {
+		t.Fatal("unbound author silently redirected")
+	}
+	if out, err := n.Send(ctx, c, args); err != nil || out.(map[string]string)["status"] != "sent" {
+		t.Fatal(out, err)
+	}
+	author["username"] = "owner_login"
+	for _, retry := range []map[string]any{args, author} {
+		if out, err := n.Send(ctx, c, retry); err != nil || out.(map[string]string)["status"] != "already_sent" || sends != 1 {
+			t.Fatal(out, err, sends)
+		}
+	}
+}
+
+func TestNoticeTTL(t *testing.T) {
+	for _, tc := range []struct {
+		source  string
+		timeout int
+		want    time.Duration
+	}{
+		{job.SourceCron, 0, 24 * time.Hour},
+		{job.SourceCalendar, 7200, 2 * time.Hour},
+		{"calendar_chain", 86401, 24 * time.Hour},
+		{job.SourceCron, 600, 10 * time.Minute},
+		{job.SourceWeb, 0, 15 * time.Minute},
+		{job.SourceFeishu, 3600, 15 * time.Minute},
+	} {
+		if got := noticeTTL(&job.Job{Source: tc.source, TimeoutSec: tc.timeout}); got != tc.want {
+			t.Errorf("source=%s timeout=%d: got %v, want %v", tc.source, tc.timeout, got, tc.want)
+		}
+	}
+}
+
 func TestTaskBotMCP(t *testing.T) {
 	ctx := context.Background()
 	var targets, keys []string
@@ -195,10 +292,38 @@ func TestTaskBotMCP(t *testing.T) {
 	}
 	j.ID, j.Source, j.Prompt, j.Status = "job2", job.SourceCron, cronRequest, job.StatusRunning
 	check(grant, "isError")
-	check(prepare("alice"), "om_test")
+	grant = prepare("alice")
+	// Simulate a long scan and a cleanup pass before the first notification.
+	ageGrant := func(age time.Duration) {
+		t.Helper()
+		g, err := load[jobGrant](ctx, accounts.Store, "_notify", "state", digest(grant))
+		if err != nil {
+			t.Fatal(err)
+		}
+		g.Expires = g.Expires.Add(-age)
+		r := record("_notify", "state", digest(grant), g)
+		r.Updated = r.Updated.Add(-age)
+		if err := accounts.Store.Commit(ctx, []Record{r}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ageGrant(2 * time.Hour)
+	if err := accounts.Store.Prune(ctx, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	check(grant, "om_test")
+	check(grant, "already_sent")
+	ageGrant(23 * time.Hour)
+	check(grant, "授权已过期")
+	if err := accounts.Store.Prune(ctx, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := accounts.Store.Get(ctx, "_notify", "state", digest(grant)); err != ErrNotFound {
+		t.Fatalf("expired grant not pruned: %v", err)
+	}
 	j.ID = "job3"
 	check(prepare("alice"), "already_sent")
-	if strings.Join(targets, ",") != "ou_direct,ou_fallback" || keys[0] == keys[1] || strings.Join(audits, ",") != "success,duplicate,success,duplicate" {
+	if strings.Join(targets, ",") != "ou_direct,ou_fallback" || keys[0] == keys[1] || strings.Join(audits, ",") != "success,duplicate,success,duplicate,duplicate" {
 		t.Fatal(targets, keys, audits)
 	}
 }

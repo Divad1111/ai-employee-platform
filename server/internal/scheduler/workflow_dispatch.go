@@ -285,10 +285,12 @@ func (s *Service) sessionMCPSecretFor(ctx context.Context, employeeID, service s
 		return cached.secret, nil
 	}
 	// Employee workflow sessions can use explicit per-document grants.
-	// Other providers and manually issued read tokens remain read-only.
+	// Collector sessions can request individual owner approvals. Manual tokens stay read-only.
 	scope := mcpauth.ScopeRead
 	if service == mcpauth.Workflow {
 		scope = mcpauth.ScopeEmployeeWorkflow
+	} else if service == mcpauth.Collector {
+		scope = mcpauth.ScopeEmployeeCollector
 	}
 	issued, err := s.MCPAuth.IssueFor(ctx, service, mcpauth.SubjectEmployee, employeeID,
 		scope, "employee-session", "scheduler", 0)

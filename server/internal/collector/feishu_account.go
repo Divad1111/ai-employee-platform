@@ -80,17 +80,22 @@ func (s *Service) UnbindFeishuAccount(ctx context.Context, owner string) error {
 
 // Resolve a recipient without granting access to their profile or OAuth tokens.
 func (s *Service) recipientByUsername(ctx context.Context, username string) (FeishuAccount, error) {
+	account, _, err := s.resolveRecipient(ctx, username)
+	return account, err
+}
+
+func (s *Service) resolveRecipient(ctx context.Context, username string) (FeishuAccount, string, error) {
 	unavailable := errors.New("该平台用户名没有可用的飞书收件账号，请检查用户名及个人绑定")
 	if s.UserIDByUsername == nil || strings.TrimSpace(username) == "" {
-		return FeishuAccount{}, unavailable
+		return FeishuAccount{}, "", unavailable
 	}
 	owner, err := s.UserIDByUsername(ctx, strings.TrimSpace(username))
 	if err != nil || owner == "" {
-		return FeishuAccount{}, unavailable
+		return FeishuAccount{}, "", unavailable
 	}
 	status, err := s.FeishuAccountStatus(ctx, owner)
 	if err != nil || status.OpenID == "" {
-		return FeishuAccount{}, unavailable
+		return FeishuAccount{}, "", unavailable
 	}
-	return status.FeishuAccount, nil
+	return status.FeishuAccount, owner, nil
 }

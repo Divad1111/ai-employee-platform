@@ -6,6 +6,7 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -797,9 +798,13 @@ func (d *Daemon) handleCommand(ctx context.Context, sess *grpcclient.Session, cm
 
 // 沿用 JOB_FAILED 事件以兼容旧服务端，新服务端根据 timeout_kind 区分超时。
 func jobFailurePayload(ctx context.Context, err error, fields map[string]string) string {
+	var incomplete *acp.IncompleteError
 	if timeout, ok := context.Cause(ctx).(*runtime.JobTimeout); ok {
 		fields["timeout_kind"] = timeout.Kind
 		err = timeout
+	} else if errors.As(err, &incomplete) && fields["reply"] != "" {
+		fields["outcome"] = "BLOCKED"
+		fields["evidence"] = incomplete.Evidence
 	}
 	fields["error"] = err.Error()
 	payload, _ := json.Marshal(fields)

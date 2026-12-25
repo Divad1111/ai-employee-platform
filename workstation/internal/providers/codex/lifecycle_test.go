@@ -10,6 +10,26 @@ import (
 	"github.com/ai-employee-platform/workstation/internal/acp"
 )
 
+func TestIncompleteFinalRequiresValidReplyAndEvidence(t *testing.T) {
+	s := &appServerSession{}
+	for _, tc := range []struct {
+		raw     string
+		blocked bool
+	}{
+		{`{"status":"incomplete","kind":"action","reply":"已合入 6 个","evidence":"表格待核实"}`, true},
+		{`{"status":"incomplete","kind":"action","reply":"已合入 6 个","evidence":" "}`, false},
+		{`{"status":"incomplete","kind":"action","reply":"","evidence":"表格待核实"}`, false},
+		{`{"status":"incomplete","reply":"缺少类型","evidence":"表格待核实"}`, false},
+		{`{"status":"completed","kind":"action","reply":"没有成功工具记录","evidence":"done"}`, false},
+	} {
+		reply, err := s.parseJobResult(tc.raw)
+		incomplete, ok := err.(*acp.IncompleteError)
+		if err == nil || ok != tc.blocked || ok && (reply != "已合入 6 个" || incomplete.Evidence != "表格待核实") {
+			t.Fatalf("unexpected result for %s: %q %v", tc.raw, reply, err)
+		}
+	}
+}
+
 func TestPrivateOutputRefreshesProgressWithoutForwardingContent(t *testing.T) {
 	s := newAppServerSession("session", "unused", t.TempDir(), "")
 	for _, method := range []string{"item/agentMessage/delta", "item/commandExecution/outputDelta", "item/mcpToolCall/progress"} {

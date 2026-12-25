@@ -634,14 +634,28 @@ func main() {
 	collectorSvc.Audit = func(ctx context.Context, userID, tool, result string) {
 		auditor.Log(ctx, "USER", userID, "collector.tool", result, "", map[string]string{"tool": tool})
 	}
+	collectorSvc.EmployeeWrites = &collector.EmployeeWrites{
+		Employees: empSvc, MCP: mcpSvc, Tokens: mcpAuthSvc, GetJob: jobSvc.Get,
+		Cards: &collector.WriteCards{Send: feishuSvc.SendWriteCard, Patch: feishuSvc.PatchMessageCard, PublicURL: cfg.PublicServerURL},
+		Audit: func(ctx context.Context, owner, result string, meta map[string]string) {
+			auditor.Log(ctx, "USER", owner, "collector.employee.write", result, "", meta)
+		},
+	}
+	ownerUsername := func(ctx context.Context, owner string) (string, error) {
+		u, err := users.FindByID(ctx, owner)
+		if err != nil || u == nil || u.Status != auth.StatusActive {
+			return "", auth.ErrForbidden
+		}
+		return u.Username, nil
+	}
 	jobNotifier := &collector.JobNotifier{
-		Accounts: collectorSvc, GetJob: jobSvc.Get,
+		Accounts: collectorSvc, GetJob: jobSvc.Get, OwnerUsername: ownerUsername,
 		SendCard: func(ctx context.Context, owner, appID, openID, body, key string) (string, error) {
-			u, err := users.FindByID(ctx, owner)
-			if err != nil || u == nil || u.Status != auth.StatusActive {
-				return "", auth.ErrForbidden
+			username, err := ownerUsername(ctx, owner)
+			if err != nil {
+				return "", err
 			}
-			out, err := feishuSvc.SendJobCard(ctx, appID, openID, u.Username, body, key)
+			out, err := feishuSvc.SendJobCard(ctx, appID, openID, username, body, key)
 			if err != nil {
 				return "", err
 			}
@@ -651,6 +665,8 @@ func main() {
 			auditor.Log(ctx, "USER", owner, "feishu.job_message", result, "", meta)
 		},
 	}
+	feishuSvc.SetWriteAction(collectorSvc.DecideWriteCard)
+	sched.PrepareCollector = collectorSvc.PrepareCollector
 	sched.PrepareNotifications = jobNotifier.Prepare
 	feishuSvc.SetEventObserver(func(ctx context.Context, ev feishu.IncomingEvent) {
 		collectorSvc.ObserveFeishuEvent(ctx, ev.ChatID, ev.MessageID)

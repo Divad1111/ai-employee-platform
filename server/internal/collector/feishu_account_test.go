@@ -70,7 +70,7 @@ func TestPersonalFeishuAccountAndUsernameRecipient(t *testing.T) {
 	appID = "platform"
 
 	provider := &Provider{Service: s}
-	caller := &mcpserver.Caller{Kind: "employee", SubjectID: "emp", UserID: "alice", CanWrite: true}
+	caller := &mcpserver.Caller{Kind: "user", SubjectID: "alice", UserID: "alice", CanWrite: true}
 	preview := func() string {
 		t.Helper()
 		out, err := provider.Call(ctx, caller, "send_feishu_message", map[string]any{"username": "svn_bob", "text": "review"})

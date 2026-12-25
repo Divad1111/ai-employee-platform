@@ -17,7 +17,8 @@ import (
 )
 
 const (
-	Prefix = "aiemcp_"
+	Prefix             = "aiemcp_"
+	CollectorJobHeader = "X-AIE-Collector-Job"
 
 	SubjectEmployee = "EMPLOYEE"
 	SubjectUser     = "USER"
@@ -26,10 +27,11 @@ const (
 	SubjectExternalUser = "EXTERNAL_USER"
 
 	// Only the scheduler issues this scope. Document access is checked on each call.
-	ScopeEmployeeWorkflow = "EMPLOYEE_WORKFLOW"
-	ScopeRead             = "READ"
-	ScopeWrite            = "WRITE"
-	ScopeAdmin            = "ADMIN"
+	ScopeEmployeeCollector = "EMPLOYEE_COLLECTOR"
+	ScopeEmployeeWorkflow  = "EMPLOYEE_WORKFLOW"
+	ScopeRead              = "READ"
+	ScopeWrite             = "WRITE"
+	ScopeAdmin             = "ADMIN"
 )
 
 var (
@@ -93,6 +95,9 @@ func (s *Service) Issue(ctx context.Context, subjectType, subjectID, scope, labe
 func (s *Service) IssueFor(ctx context.Context, service, subjectType, subjectID, scope, label, createdBy string, expiresIn time.Duration) (*IssueResult, error) {
 	if _, ok := FindBuiltin(service); !ok || (service != Workflow && service != Collector) {
 		return nil, fmt.Errorf("%w: service", ErrInvalidToken)
+	}
+	if scope == ScopeEmployeeCollector && (subjectType != SubjectEmployee || service != Collector || createdBy != "scheduler") {
+		return nil, ErrInvalidToken
 	}
 	if scope == ScopeEmployeeWorkflow && (subjectType != SubjectEmployee || service != Workflow || createdBy != "scheduler") {
 		return nil, ErrInvalidToken

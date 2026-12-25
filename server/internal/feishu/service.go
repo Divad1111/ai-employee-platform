@@ -155,6 +155,7 @@ type Service struct {
 	AuthorizeActor func(context.Context, string, string) error
 	ClaimEvent     func(context.Context, string, time.Duration) (bool, error)
 	eventObserver  func(context.Context, IncomingEvent)
+	writeAction    func(context.Context, string, string, string, string, bool) error
 	seenEvent      map[string]time.Time
 	Sender         Sender
 	Jobs           JobCreator
@@ -526,7 +527,22 @@ func (s *Service) rebuildLarkLocked() {
 			s.mu.RLock()
 			inq := s.Inquiry
 			taskConversations := s.TaskConversations
+			handler := s.writeAction
 			s.mu.RUnlock()
+			if handler != nil && event != nil && event.Event != nil && event.Event.Action != nil {
+				v := event.Event.Action.Value
+				if v["action"] == "collector_write" {
+					toast := &callback.Toast{Type: "warning", Content: "申请已失效或当前账号无权操作，请在平台核对"}
+					id, _ := v["request_id"].(string)
+					owner, _ := v["owner_id"].(string)
+					decision, _ := v["decision"].(string)
+					if event.Event.Operator != nil && event.Event.Context != nil && (decision == "approve" || decision == "reject") &&
+						handler(ctx, owner, id, event.Event.Operator.OpenID, event.Event.Context.OpenMessageID, decision == "approve") == nil {
+						toast = &callback.Toast{Type: "success", Content: "已收到操作，请以卡片更新结果为准"}
+					}
+					return &callback.CardActionTriggerResponse{Toast: toast}, nil
+				}
+			}
 			if taskConversations != nil {
 				response, err := taskConversations.HandleCardAction(ctx, event)
 				if response != nil || err != nil {
@@ -684,6 +700,23 @@ func (s *Service) SendMessageWithKey(ctx context.Context, receiveIDType, receive
 		content = BuildMessageCard("平台消息", content).MustJSON()
 	}
 	return s.sendCardJSON(ctx, receiveIDType, receiveID, content, key, "")
+}
+
+func (s *Service) SetWriteAction(fn func(context.Context, string, string, string, string, bool) error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.writeAction = fn
+}
+
+func (s *Service) SendWriteCard(ctx context.Context, appID, openID, body, key string) (string, error) {
+	if appID == "" || !strings.HasPrefix(openID, "ou_") {
+		return "", errors.New("确认收件人不可用")
+	}
+	out, err := s.sendCardJSON(ctx, larkim.CreateMessageV1ReceiveIDTypeOpenId, openID, body, key, appID)
+	if err != nil {
+		return "", err
+	}
+	return out.MessageID, nil
 }
 
 // SendJobCard 由平台提供署名和卡片结构，任务输出只能作为正文。

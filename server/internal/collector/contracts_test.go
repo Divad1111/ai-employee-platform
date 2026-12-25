@@ -173,6 +173,93 @@ func TestMessagePaginationAndContentSheetRead(t *testing.T) {
 	}
 }
 
+func TestReadSheetPinsTabAndSupportsRawRange(t *testing.T) {
+	const link = "https://test.feishu.cn/wiki/node?sheet=2Tk3C7"
+	ctx := context.Background()
+	s := testService(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/open-apis/wiki/v2/spaces/get_node":
+			okJSON(w, map[string]any{"node": map[string]string{"obj_type": "sheet", "obj_token": "book"}})
+		case "/open-apis/sheets/v3/spreadsheets/book/sheets/query":
+			okJSON(w, map[string]any{"sheets": []any{
+				map[string]any{"sheet_id": "old", "title": "昨天"},
+				map[string]any{"sheet_id": "2Tk3C7", "title": "12.23-test"},
+			}})
+		case "/open-apis/sheets/v2/spreadsheets/book/values/2Tk3C7!A1:AZ500",
+			"/open-apis/sheets/v2/spreadsheets/book/values/2Tk3C7!A1:B3":
+			okJSON(w, map[string]any{"valueRange": map[string]any{"values": []any{
+				[]any{"单号", "客户端"}, []any{nil, nil}, []any{"SG-81298", "已合入"},
+			}}})
+		default:
+			t.Error("unexpected request", r.URL.Path)
+			http.NotFound(w, r)
+		}
+	})
+	seedIdentity(t, s, "alice", time.Now().Add(time.Hour))
+	if _, err := s.SaveTarget(ctx, "alice", Target{Name: "12.23-test", Source: "sheet", URL: "https://test.feishu.cn/sheets/other", Config: map[string]any{"discover_sheets": true}}); err != nil {
+		t.Fatal(err)
+	}
+	call := func(args map[string]any) (any, error) {
+		return (&Provider{Service: s}).Call(ctx, &mcpserver.Caller{UserID: "alice"}, "read_feishu_sheet", args)
+	}
+	for _, args := range []map[string]any{
+		{"url": link, "name": "12.23-test", "refresh": true},
+		{"url": "https://test.feishu.cn/sheets/book", "sheet_id": "2Tk3C7"},
+	} {
+		out, err := call(args)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rows := object(out)["rows"].([]Item)
+		if len(rows) != 1 || rows[0].Sheet.Name != "12.23-test" || rows[0].Sheet.Cells["客户端"] != "B3" || rows[0].ExternalID != "3" {
+			t.Fatal(rows)
+		}
+	}
+	for _, region := range []string{"A1:B3", "2Tk3C7!A1:B3"} {
+		out, err := call(map[string]any{"url": link, "range_a1": region})
+		rows := array(object(object(out)["valueRange"])["values"])
+		if err != nil || len(rows) != 3 || array(rows[0])[1] != "客户端" || array(rows[1])[0] != nil {
+			t.Fatal(out, err)
+		}
+	}
+	for _, bad := range []map[string]any{
+		{"url": link, "sheet_id": "old"}, {"url": link, "range_a1": "old!A1:B3"},
+		{"url": link, "range_a1": "A1:B3", "only_mine": true}, {"url": link, "range_a1": "../values"},
+		{"url": link + "&sheet=old"}, {"url": "https://test.feishu.cn/sheets/book", "sheet_id": "missing"},
+	} {
+		if _, err := call(bad); err == nil {
+			t.Fatal(bad)
+		}
+	}
+}
+
+func TestSheetSelectionCannotExpandAppGrant(t *testing.T) {
+	ctx := context.Background()
+	s := testService(t, func(w http.ResponseWriter, r *http.Request) {
+		if !strings.Contains(r.URL.Path, "tenant_access_token") {
+			t.Error("unexpected upstream read", r.URL.Path)
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "tenant_access_token": "app-test", "expire": 7200})
+	})
+	s.PlatformApp = func() (string, string, error) { return "shared-app", "secret", nil }
+	target, err := s.SaveTarget(ctx, "alice", Target{Name: "approved", Source: "sheet", URL: "https://test.feishu.cn/sheets/book",
+		Config: map[string]any{"sheet_id": "approved", "only_mine": true, "identity": "auto"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = s.SetAppReadGrant(ctx, "alice", target.ID, "admin", true); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range []map[string]any{
+		{"url": target.URL, "sheet_id": "other"},
+		{"url": target.URL, "range_a1": "approved!A1:B3"},
+	} {
+		if _, err := s.readSheetTool(ctx, "alice", "", args); err == nil {
+			t.Fatal("unexpected app read", args)
+		}
+	}
+}
+
 func TestQueuedScanCrossRunBatchesAndNormalizedChanges(t *testing.T) {
 	status := "进行中"
 	s := testService(t, func(w http.ResponseWriter, r *http.Request) {

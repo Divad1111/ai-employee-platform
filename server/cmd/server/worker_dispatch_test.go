@@ -18,6 +18,34 @@ import (
 	"github.com/ai-employee-platform/server/internal/workstation"
 )
 
+func TestLiveIncompleteJobIsTerminalBlocked(t *testing.T) {
+	ctx := context.Background()
+	store := job.NewMemoryStore()
+	jobs := job.NewService(store, audit.NewMemory(), nil)
+	if err := store.Save(ctx, &job.Job{ID: "cron", Status: job.StatusRunning, Source: job.SourceCron}); err != nil {
+		t.Fatal(err)
+	}
+	payload := map[string]string{"outcome": "BLOCKED", "reply": "6 merged", "evidence": "表格待回写"}
+	j, err := jobs.Transition(ctx, "cron", jobFailureStatus(payload), "workstation", "ws", payload)
+	if err != nil || j.Status != job.StatusBlocked || j.Recovered || !j.Terminal() || j.Result != payload["reply"] {
+		t.Fatal(j, err)
+	}
+	for _, bad := range []map[string]string{
+		{"reply": "6 merged", "error": "Codex 未确认完成任务：表格待回写"},
+		{"outcome": "BLOCKED", "reply": "6 merged"},
+		{"outcome": "BLOCKED", "evidence": "missing reply"},
+		{"outcome": "BLOCKED", "reply": "6 merged", "evidence": "unverified", "recovered": "true"},
+	} {
+		if jobFailureStatus(bad) != job.StatusFailed {
+			t.Fatal(bad)
+		}
+	}
+	payload["timeout_kind"] = "total"
+	if jobFailureStatus(payload) != job.StatusTimeout {
+		t.Fatal("job timeout must take precedence")
+	}
+}
+
 func TestJobTimeoutWhileWaitingOrDisconnected(t *testing.T) {
 	ctx := context.Background()
 	store := job.NewMemoryStore()

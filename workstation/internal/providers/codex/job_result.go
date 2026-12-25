@@ -25,6 +25,9 @@ func (s *appServerSession) parseJobResult(raw string) (string, error) {
 	if json.Unmarshal([]byte(raw), &result) != nil || strings.TrimSpace(result.Reply) == "" {
 		return "", errors.New("Codex 未提交有效的最终任务结果")
 	}
+	if result.Status == "incomplete" && (result.Kind == "action" || result.Kind == "reply") && strings.TrimSpace(result.Evidence) != "" {
+		return result.Reply, &acp.IncompleteError{Provider: "Codex", Evidence: result.Evidence}
+	}
 	if result.Status != "completed" || strings.TrimSpace(result.Evidence) == "" {
 		return result.Reply, errors.New("Codex 未确认完成任务：" + result.Evidence)
 	}

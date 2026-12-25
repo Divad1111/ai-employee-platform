@@ -176,6 +176,9 @@ func (s *Server) authenticate(r *http.Request) (*Caller, error) {
 		c := &Caller{SubjectID: t.SubjectID, Scope: t.Scope, TokenID: t.ID}
 		if t.SubjectType == mcpauth.SubjectEmployee {
 			c.Kind = "employee"
+			if t.Scope == mcpauth.ScopeEmployeeCollector && s.name() == mcpauth.Collector {
+				c.JobGrant = r.Header.Get(mcpauth.CollectorJobHeader)
+			}
 			if s.JobNotifications != nil && s.Provider == nil {
 				c.JobGrant = r.Header.Get(JobGrantHeader)
 			}
@@ -286,7 +289,13 @@ func (s *Server) dispatch(ctx context.Context, method string, params json.RawMes
 	case "tools/list":
 		definitions := toolDefs()
 		if s.Provider != nil {
-			definitions = s.Provider.Tools()
+			if scoped, ok := s.Provider.(interface {
+				ToolsFor(context.Context, *Caller) []map[string]any
+			}); ok {
+				definitions = scoped.ToolsFor(ctx, CallerFrom(ctx))
+			} else {
+				definitions = s.Provider.Tools()
+			}
 		} else if s.JobNotifications != nil && s.JobNotifications.Available(ctx, CallerFrom(ctx)) {
 			definitions = append(definitions, notificationTool())
 		}
@@ -331,7 +340,9 @@ func (s *Server) dispatch(ctx context.Context, method string, params json.RawMes
 	}
 }
 
-func toolAllowed(c *Caller, name string) bool {
+func toolAllowed(c *Caller, name string) bool { return c.AllowsTool(name) }
+
+func (c *Caller) AllowsTool(name string) bool {
 	if c == nil {
 		return false
 	}

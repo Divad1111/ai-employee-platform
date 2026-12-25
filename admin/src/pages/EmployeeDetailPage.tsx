@@ -25,6 +25,8 @@ import {
 } from '../api/mcp'
 import { StatusBadge } from '../components/StatusBadge'
 import { EntityName } from '../components/EntityName'
+import { EmployeeWrites } from './EmployeeWrites'
+import { JobSender } from './JobSender'
 import { EmployeeKnowledgeAccess, EmployeeIdentity } from './EmployeeKnowledgeAccess'
 import { IconAlertTriangle, IconClock } from '../components/Icons'
 import { SearchableSelect } from '../components/SearchableSelect'
@@ -999,6 +1001,10 @@ export function EmployeeDetailPage() {
             </tbody>
           </table>
         </div>
+        {user && e.owner_user_id === user.id && <JobSender key={e.id} employeeId={e.id} employeeName={e.name} bindings={mcpBindings} />}
+        {(e.owner_user_id === user?.id || canAll('mcp.grant')) && mcpBindings
+          .filter(b => b.employee_id === e.id && b.mcp_server_id === 'mcp-collector')
+          .map(b => <EmployeeWrites key={b.id} binding={b} />)}
       </div>
       )}
 

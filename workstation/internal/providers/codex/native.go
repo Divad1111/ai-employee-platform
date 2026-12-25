@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ai-employee-platform/workstation/internal/acp"
 	"github.com/ai-employee-platform/workstation/internal/tokenusage"
 	"github.com/google/uuid"
 )
@@ -186,12 +187,12 @@ func (n *nativeReader) scan() (*NativeResult, error) {
 			if result.Usage.HasAny() {
 				result.Usage.UsageStatus = tokenusage.StatusFinal
 			}
-			var final struct{ Status, Evidence string }
+			var final struct{ Evidence string }
 			_ = json.Unmarshal([]byte(p.Final), &final)
 			result.Evidence = final.Evidence
 			s := &appServerSession{toolCompleted: n.tool}
 			result.Reply, result.Err = s.parseJobResult(p.Final)
-			result.Blocked = final.Status == "incomplete" && result.Reply != ""
+			_, result.Blocked = result.Err.(*acp.IncompleteError)
 			return result, nil
 		}
 	}

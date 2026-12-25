@@ -1779,6 +1779,15 @@ button.auto-chip {
 .md-view p { margin: 0.45rem 0; white-space: pre-wrap; }
 .md-view ul { margin: 0.4rem 0 0.4rem 1.2rem; }
 .md-view h3, .md-view h4, .md-view h5 { margin: 0.8rem 0 0.35rem; }
+.md-table { margin: 0.65rem 0; }
+.md-table .table th, .md-table .table td {
+  padding: 0.45rem 0.75rem;
+  font-size: inherit;
+  vertical-align: top;
+  overflow-wrap: anywhere;
+}
+.md-table .table th { color: var(--text-primary); }
+.md-table .table td { min-width: 5em; }
 .md-code {
   background: #0f172a;
   color: #e2e8f0;
@@ -1931,7 +1940,38 @@ button.auto-chip {
   font-size: 0.88rem;
 }
 
-/* 任务时间线 */
+/* 任务详情及时间线 */
+.job-prompt,
+.job-result {
+  background: #f8fafc;
+  padding: 1rem;
+  border-radius: 8px;
+  border: 1px solid var(--border-subtle);
+  margin-top: 0.5rem;
+  line-height: 1.6;
+}
+
+.job-result { background: #f0fdf4; border-color: #bbf7d0; }
+
+.job-detail .md-view {
+  padding: 0;
+  font-size: inherit;
+  line-height: inherit;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.job-detail .md-view > :first-child { margin-top: 0; }
+.job-detail .md-view > :last-child { margin-bottom: 0; }
+.job-detail .md-view ul { padding-left: 0; }
+.job-detail .md-view h4 { font-size: 1.1em; }
+.job-detail .md-view :not(pre) > code {
+  padding: 0.1em 0.3em;
+  border-radius: 4px;
+  background: rgb(15 23 42 / 7%);
+  font-family: var(--font-mono);
+}
+
 .job-timeline {
   list-style: none;
   margin: 0.75rem 0 0;
@@ -1980,6 +2020,8 @@ button.auto-chip {
 .job-tl-item.is-info .job-tl-dot { background: #0ea5e9; }
 
 .job-tl-card {
+  min-width: 0;
+  overflow-wrap: anywhere;
   margin-bottom: 0.75rem;
   padding: 0.75rem 0.9rem;
   background: #f8fafc;
@@ -2038,6 +2080,14 @@ button.auto-chip {
 }
 
 .job-tl-reply { color: var(--text-primary); }
+
+.job-tl-labeled {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 0.5rem;
+}
+
+.job-tl-labeled > span { font-weight: 600; }
 
 .job-tl-raw-btn {
   margin-top: 0.45rem;

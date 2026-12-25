@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"strings"
 
 	"github.com/ai-employee-platform/server/internal/job"
 )
@@ -12,8 +13,16 @@ func jobFailureStatus(payload map[string]string) string {
 	case "idle", "total":
 		return job.StatusTimeout
 	default:
-		if payload["recovered"] == "true" && payload["outcome"] == "BLOCKED" && payload["reply"] != "" && payload["turn_id"] != "" && payload["thread_id"] != "" {
-			return job.StatusBlocked
+		if payload["outcome"] == "BLOCKED" && strings.TrimSpace(payload["reply"]) != "" {
+			// Live results carry structured evidence. A recovered result must
+			// still identify the original thread and turn.
+			if payload["recovered"] == "true" {
+				if payload["turn_id"] != "" && payload["thread_id"] != "" {
+					return job.StatusBlocked
+				}
+			} else if strings.TrimSpace(payload["evidence"]) != "" {
+				return job.StatusBlocked
+			}
 		}
 		return job.StatusFailed
 	}

@@ -356,11 +356,21 @@ func (s *Service) accessToken(ctx context.Context, owner, identity string) (stri
 		return "", err
 	}
 	defer unlock()
-	p, err = s.Profile(ctx, owner)
+	return s.userTokenLocked(ctx, owner, nil)
+}
+
+// The identity lock keeps the validated profile and rotated credentials together.
+func (s *Service) userTokenLocked(ctx context.Context, owner string, check func(Profile) error) (string, error) {
+	p, err := s.Profile(ctx, owner)
 	if err != nil {
 		return "", err
 	}
-	c, err = s.credentials(ctx, p)
+	if check != nil {
+		if err := check(p); err != nil {
+			return "", err
+		}
+	}
+	c, err := s.credentials(ctx, p)
 	if err != nil {
 		return "", err
 	}

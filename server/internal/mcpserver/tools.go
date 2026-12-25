@@ -14,14 +14,16 @@ import (
 func notificationTool() map[string]any {
 	return map[string]any{
 		"name":        NotifyTool,
-		"description": "仅在当前任务明确要求时，由平台飞书机器人立即私聊平台登录用户名。SVN 提交人使用 svn log 的 author。无需个人登录，不接受群聊或 OpenID。",
+		"description": "仅在当前任务明确要求时发送飞书私聊。审核失败通知用 purpose=review_failed 和 svn log 核实的提交人 username。所有者副本单独传 recipient=owner，走机器人。按回执 sender 区分发件人。sent 为本次受理，already_sent 为历史去重、本次未发。均不代表已读。",
 		"annotations": map[string]any{"readOnlyHint": false, "idempotentHint": true},
 		"inputSchema": map[string]any{
-			"type": "object", "additionalProperties": false, "required": []string{"username", "text"},
+			"type": "object", "additionalProperties": false, "required": []string{"text"},
 			"properties": map[string]any{
-				"username": map[string]any{"type": "string", "description": "平台登录用户名，精确匹配"},
-				"text":     map[string]any{"type": "string", "maxLength": 2000, "description": "飞书卡片 2.0 的 Markdown 正文，合并同一次提交的所有问题，无需填写卡片 JSON"},
-				"revision": map[string]any{"type": "string", "description": "通知 SVN 提交人时必填，单个版本号，例如 r229457"},
+				"purpose":   map[string]any{"type": "string", "enum": []string{"review_failed", "general"}, "description": "仅在任务要求且实际审核未通过时用 review_failed，其他通知用 general。不得通过变更用途重试失败的消息。"},
+				"username":  map[string]any{"type": "string", "description": "平台登录用户名，精确匹配"},
+				"recipient": map[string]any{"type": "string", "enum": []string{"owner"}, "description": "仅限任务明确要求的归属用户副本，省略 username。平台核验任务创建者与员工所有者一致后，向其已绑定的飞书收件账号发送。"},
+				"text":      map[string]any{"type": "string", "maxLength": 2000, "description": "飞书卡片 2.0 的 Markdown 正文，合并同一次提交的所有问题，无需填写卡片 JSON"},
+				"revision":  map[string]any{"type": "string", "description": "通知 SVN 提交人时必填，单个版本号，例如 r229457"},
 			},
 		},
 	}

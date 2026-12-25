@@ -39,6 +39,12 @@ func (d Deps) collectorRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/collector/sources", authenticated(d.handleCollectorSources))
 	mux.HandleFunc("PUT /api/collector/sources/{id}", authenticated(d.handleCollectorSources))
 	mux.HandleFunc("DELETE /api/collector/sources/{id}", authenticated(d.handleCollectorSources))
+	mux.HandleFunc("GET /api/employees/{id}/collector-writes", authenticated(d.handleWritePolicy))
+	mux.HandleFunc("PUT /api/employees/{id}/collector-writes", authenticated(d.handleWritePolicy))
+	mux.HandleFunc("GET /api/employees/{id}/job-sender", authenticated(d.handleJobSender))
+	mux.HandleFunc("PUT /api/employees/{id}/job-sender", authenticated(d.handleJobSender))
+	mux.HandleFunc("GET /api/collector/pending-writes", authenticated(d.handlePendingWrites))
+	mux.HandleFunc("POST /api/collector/pending-writes/{id}", authenticated(d.handlePendingWrites))
 	mux.HandleFunc("GET /api/collector/profile", authenticated(d.handleCollectorProfile))
 	mux.HandleFunc("PUT /api/collector/profile", authenticated(d.handleCollectorProfile))
 	mux.HandleFunc("POST /api/collector/notifications/test", authenticated(d.handleCollectorTestNotification))
@@ -97,7 +103,7 @@ func collectorError(w http.ResponseWriter, err error) {
 	if errors.Is(err, collector.ErrWebhookUnavailable) {
 		status = 503
 	}
-	if errors.Is(err, collector.ErrSourceCreate) {
+	if errors.Is(err, collector.ErrEmployeeWrite) || errors.Is(err, collector.ErrSourceCreate) {
 		status = 403
 	}
 	if errors.Is(err, collector.ErrNotFound) {

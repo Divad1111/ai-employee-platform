@@ -8,8 +8,20 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/ai-employee-platform/workstation/internal/acp"
 	"github.com/ai-employee-platform/workstation/internal/runtime"
 )
+
+func TestJobFailureReportsStructuredIncompleteResult(t *testing.T) {
+	raw := jobFailurePayload(context.Background(), &acp.IncompleteError{Provider: "Codex", Evidence: "待回写"}, map[string]string{"reply": "6 merged"})
+	var fields map[string]string
+	if json.Unmarshal([]byte(raw), &fields) != nil || fields["outcome"] != "BLOCKED" || fields["evidence"] != "待回写" || fields["reply"] != "6 merged" || fields["recovered"] != "" {
+		t.Fatal(raw)
+	}
+	if raw := jobFailurePayload(context.Background(), context.Canceled, map[string]string{"reply": "incomplete"}); strings.Contains(raw, "BLOCKED") {
+		t.Fatal(raw)
+	}
+}
 
 func TestJobFailureTimeoutMetadata(t *testing.T) {
 	for _, tc := range []struct {

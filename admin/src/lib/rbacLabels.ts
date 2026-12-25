@@ -60,7 +60,7 @@ const PERM_DESCRIPTIONS: Record<string, string> = {
   'infra.read': '查看 PVE、软件和部署记录',
   'user.grant': '调整其他用户角色（还需 user.update 全部资源）',
   'mcp.manage': '管理 MCP 服务及访问、导出角色',
-  'mcp.grant': '管理外部 MCP 写入授权',
+  'mcp.grant': '管理外部 MCP 写入授权及代管员工采集器授权',
   'collector.source.read': '查看公共采集源',
   'collector.source.create': '登记新公共采集源',
   'collector.source.update': '管理公共源周期与启停',

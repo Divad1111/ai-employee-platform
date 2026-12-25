@@ -13,6 +13,7 @@ import { ConfirmDialog } from '../components/ConfirmDialog'
 import { SearchableSelect } from '../components/SearchableSelect'
 import { usePerm } from '../stores/permissions'
 import { JobTimeline } from '../components/JobTimeline'
+import { MarkdownView } from '../components/MarkdownView'
 
 type Job = {
   id: string
@@ -696,14 +697,14 @@ export function JobDetailPage() {
 
   if (!job) {
     return (
-      <section>
-        {error ? <div className="error">{error}</div> : <div className="empty-tip">正在查询任务状态详情...</div>}
+      <section className="job-detail">
+        {error ? <div className="error"><MarkdownView text={error} /></div> : <div className="empty-tip">正在查询任务状态详情...</div>}
       </section>
     )
   }
 
   return (
-    <section>
+    <section className="job-detail">
       <header className="page-header">
         <div>
           <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
@@ -733,7 +734,7 @@ export function JobDetailPage() {
               </button>
             )}
           </h1>
-          {checkNote && !jobEnded(job) && <p role="status">{checkNote}</p>}
+          {checkNote && !jobEnded(job) && <div role="status"><MarkdownView text={checkNote} /></div>}
           <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginTop: '0.35rem', fontSize: '0.88rem' }}>
             <span>指派员工:</span>
             <EntityName
@@ -756,8 +757,8 @@ export function JobDetailPage() {
 
       <div className="panel">
         <h2>任务指令 (Prompt)</h2>
-        <div style={{ background: '#f8fafc', padding: '1rem', borderRadius: '8px', border: '1px solid var(--border-subtle)', marginTop: '0.5rem', whiteSpace: 'pre-wrap', lineHeight: 1.6 }}>
-          {job.prompt}
+        <div className="job-prompt">
+          <MarkdownView text={job.prompt || ''} />
         </div>
       </div>
 
@@ -816,8 +817,8 @@ export function JobDetailPage() {
       <div className="panel">
         <h2>Agent 回复 (Result)</h2>
         {job.result ? (
-          <div style={{ background: '#f0fdf4', padding: '1rem', borderRadius: '8px', border: '1px solid #bbf7d0', marginTop: '0.5rem', whiteSpace: 'pre-wrap', lineHeight: 1.6 }}>
-            {job.result}
+          <div className="job-result">
+            <MarkdownView text={job.result} />
           </div>
         ) : (
           <div className="empty-tip" style={{ marginTop: '0.5rem' }}>

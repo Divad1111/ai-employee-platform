@@ -27,6 +27,7 @@ const (
 	JobCreated   = "CREATED"
 	JobRunning   = "RUNNING"
 	JobSuccess   = "SUCCESS"
+	JobBlocked   = "BLOCKED"
 	JobFailed    = "FAILED"
 	JobTimedOut  = "TIMEOUT"
 	JobUnknown   = "UNKNOWN"
@@ -510,7 +511,12 @@ func (m *Managers) RunJobWithEvents(ctx context.Context, jobID, employeeID, sess
 		return j, reply, timeout
 	}
 	if err != nil {
-		m.setJob(jobID, JobFailed)
+		var incomplete *acp.IncompleteError
+		if errors.As(err, &incomplete) && reply != "" {
+			m.setJob(jobID, JobBlocked)
+		} else {
+			m.setJob(jobID, JobFailed)
+		}
 		return j, reply, err
 	}
 	m.setJob(jobID, JobSuccess)

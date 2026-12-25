@@ -20,6 +20,7 @@ import (
 )
 
 type Service struct {
+	EmployeeWrites    *EmployeeWrites
 	PublicSources     bool
 	JiraWebhookSecret string
 	appTokens         appTokenCache

@@ -69,6 +69,7 @@ type Service struct {
 	Maintenance func(context.Context, string) (bool, error)
 	// AuthorizeAssignment 在实际派发时复核当前用户和节点授权。
 	AuthorizeAssignment func(context.Context, *job.Job, *employee.Employee, string) error
+	PrepareCollector    func(context.Context, *job.Job, string, *aiev1.StartJobPayload, string) error
 	// PrepareNotifications may add a short-lived, job-specific capability to the built-in workflow MCP.
 	PrepareNotifications func(context.Context, *job.Job, string, *aiev1.StartJobPayload, string) error
 	// OnTerminal 调度器自行把任务打到终态时回调，用于向飞书回执失败。
@@ -262,6 +263,11 @@ func (s *Service) ScheduleJob(ctx context.Context, jobID string) (scheduled *job
 	if s.Pusher != nil && (s.WorkflowMCP != nil || s.MCP != nil) {
 		startJob, err = s.buildStartJobPayload(ctx, j.EmployeeID, j.Prompt, j.WorkspaceID, workspacePath, j.WorkflowID)
 		if err != nil {
+			return j, err
+		}
+	}
+	if startJob != nil && s.FullPusher != nil && s.PrepareCollector != nil {
+		if err := s.PrepareCollector(ctx, j, emp.OwnerUserID, startJob, s.MCPPublicURL); err != nil {
 			return j, err
 		}
 	}

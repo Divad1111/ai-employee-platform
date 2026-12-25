@@ -3,6 +3,7 @@
  */
 import { useState } from 'react'
 import { formatDateTime } from '../lib/time'
+import { MarkdownView } from './MarkdownView'
 import { StatusBadge } from './StatusBadge'
 
 type JobEvent = {
@@ -132,14 +133,26 @@ function TimelineItem({ ev, last }: { ev: JobEvent; last: boolean }) {
           {payload.session_id ? <span>会话 {payload.session_id}</span> : null}
           {payload.agent && !tokens ? <span>Agent {payload.agent}</span> : null}
         </div>
-        {error ? <div className="job-tl-error">{error}</div> : null}
+        {error ? <div className="job-tl-error"><MarkdownView text={error} /></div> : null}
         {payload.completed_at && <div className="job-tl-note">实际结束时间 {formatDateTime(payload.completed_at)}</div>}
-        {payload.evidence && <div className="job-tl-note">核验依据 · {payload.evidence}</div>}
+        {payload.evidence && (
+          <div className="job-tl-note job-tl-labeled">
+            <span>核验依据</span>
+            <MarkdownView text={payload.evidence} />
+          </div>
+        )}
         {tokens ? <div className="job-tl-note">{tokens}</div> : null}
-        {message && message !== error ? <div className="job-tl-note">{message}</div> : null}
-        {ev.event_type === 'INQUIRY_RESOLVED' && payload.option_name ? <div className="job-tl-note">回答：{payload.option_name}</div> : null}
+        {message && message !== error ? (
+          <div className="job-tl-note"><MarkdownView text={message} /></div>
+        ) : null}
+        {ev.event_type === 'INQUIRY_RESOLVED' && payload.option_name ? (
+          <div className="job-tl-note job-tl-labeled">
+            <span>回答</span>
+            <MarkdownView text={payload.option_name} />
+          </div>
+        ) : null}
         {ev.event_type === 'INQUIRY_RESOLVED' && payload.via ? <div className="job-tl-note">提交方式：{payload.via}</div> : null}
-        {reply ? <div className="job-tl-reply">{reply}</div> : null}
+        {reply ? <div className="job-tl-reply"><MarkdownView text={reply} /></div> : null}
         {hasRaw ? (
           <button type="button" className="job-tl-raw-btn" onClick={() => setRaw((v) => !v)}>
             {raw ? '收起原始字段' : '原始字段'}

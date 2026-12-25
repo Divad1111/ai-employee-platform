@@ -1,0 +1,12 @@
+.employee-write, .ew-request { border-top: 1px solid #e2e8f0; margin-top: 1.25rem; padding-top: 1rem; }
+.ew-groups { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,320px),1fr)); gap: 1rem; margin: 1rem 0; }
+.ew-groups fieldset { border: 1px solid #dbe3ed; padding: .5rem 1rem; min-width: 0; border-radius: 10px; margin: 0; }
+.ew-groups legend { color: #334155; font-weight: 600; padding: 0 .35rem; }
+.ew-groups label { display: flex; align-items: center; justify-content: space-between; gap: .4rem; padding: .35rem 0; font-size: .875rem; }
+.ew-groups select.select { width: auto; padding: .35rem .6rem; max-width: 100%; }
+.ew-groups [data-mode=direct], .ew-warning { color: #92400e; background: #fffbeb; }
+.ew-warning { padding: .65rem; border-radius: 6px; }
+.ew-groups [data-mode=confirm] { background: #eff6ff; color: #1d4ed8; }
+.ew-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem; margin-top: .8rem; }
+.ew-request pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 24rem; overflow: auto; padding: 1rem; background: #f8fafc; }
+#pending-writes { scroll-margin-top: 5rem; }

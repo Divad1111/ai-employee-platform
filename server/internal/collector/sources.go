@@ -156,6 +156,22 @@ func (s *Service) sheetTabs(ctx context.Context, owner, identity, token string) 
 func (s *Service) fetchSheet(ctx context.Context, t Target, p Profile) ([]Item, error) {
 	return s.fetchSheetRows(ctx, t, p, false)
 }
+
+func selectedSheetIDs(t Target) []string {
+	if ids := stringsOf(t.Config["sheet_ids"]); len(ids) > 0 {
+		return ids
+	}
+	if id := text(t.Config, "sheet_id"); id != "" {
+		return []string{id}
+	}
+	if u, err := url.Parse(t.URL); err == nil {
+		if id := u.Query().Get("sheet"); id != "" {
+			return []string{id}
+		}
+	}
+	return nil
+}
+
 func (s *Service) fetchSheetRows(ctx context.Context, t Target, p Profile, contentRead bool) ([]Item, error) {
 	var readErr error
 	ctx, _, readErr = s.targetReadContext(ctx, t)
@@ -178,16 +194,7 @@ func (s *Service) fetchSheetRows(ctx context.Context, t Target, p Profile, conte
 	if err != nil {
 		return nil, err
 	}
-	selected := stringsOf(t.Config["sheet_ids"])
-	if len(selected) == 0 && text(t.Config, "sheet_id") != "" {
-		selected = []string{text(t.Config, "sheet_id")}
-	}
-	if len(selected) == 0 {
-		u, _ := url.Parse(t.URL)
-		if tab := u.Query().Get("sheet"); tab != "" {
-			selected = []string{tab}
-		}
-	}
+	selected := selectedSheetIDs(t)
 	if boolean(t.Config, "discover_sheets", false) {
 		selected = nil
 	}

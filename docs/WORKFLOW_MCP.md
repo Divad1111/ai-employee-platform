@@ -116,7 +116,7 @@ Cursor 通过 ACP `session/new.mcpServers` 接收配置，请求头和环境变�
 - 个人签发支持 `{"services":[{"service":"workflow-mcp","scope":"READ"},{"service":"personal-work-collector","scope":"WRITE"}]}`；不传 `services` 时兼容原工作流单服务请求。
 - 管理员策略支持 `{"service":"personal-work-collector","can_write":true}`；不传 `service` 时修改原工作流策略。两个写权限独立更新，不互相覆盖。
 - 全服务导出中，`scope` 选择工作流权限，`collector_scope` 选择采集器权限，后者默认 READ；每个内置服务分别签发 Token。
-- 员工绑定采集器后下发独立的只读服务 Token；每次请求解析当前员工所有者、绑定状态及工具允许/拒绝列表。
+- 员工绑定采集器后默认只读。所有者可按工具选择每次确认或直接执行。调度器使用 EMPLOYEE_COLLECTOR 会话凭证和独立的任务授权，每次写入复核当前所有者、绑定、任务和工具权限。详见[数字员工写入](PERSONAL_WORK_COLLECTOR.md#数字员工写入)。
 - 收回写权限、吊销 Token、禁用用户、停用服务对相应 MCP 后续调用即时生效。采集器自动扫描单独由目标启用状态管理。
 - 个人飞书身份、扫描与规则设置、迁移方法见 [PERSONAL_WORK_COLLECTOR.md](PERSONAL_WORK_COLLECTOR.md)。
 

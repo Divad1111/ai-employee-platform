@@ -8,6 +8,46 @@ import (
 )
 
 func (s *Service) readSheetTool(ctx context.Context, owner, identity string, a map[string]any) (any, error) {
+	raw, name := text(a, "url"), text(a, "name")
+	tab := text(a, "sheet_id")
+	if raw != "" {
+		u, err := url.Parse(raw)
+		if err != nil {
+			return nil, errors.New("无效飞书链接")
+		}
+		query, err := url.ParseQuery(u.RawQuery)
+		if err != nil || len(query["sheet"]) > 1 || query.Has("sheet") && query.Get("sheet") == "" {
+			return nil, errors.New("请在链接中指定唯一有效的工作表 ID")
+		}
+		if id := query.Get("sheet"); id != "" {
+			if tab != "" && tab != id {
+				return nil, errors.New("sheet_id 与链接指定的工作表不一致")
+			}
+			tab = id
+		}
+	}
+	if region := text(a, "range_a1"); region != "" {
+		// Raw values include headers and unfiltered rows. Never inherit a
+		// platform App grant scoped to a configured target or personal rows.
+		if raw == "" || boolean(a, "only_mine", false) || readKind(ctx) == "app" {
+			return nil, errors.New("按范围读取原始单元格需要表格 URL 和独立读取权限，不支持仅本人筛选")
+		}
+		if id, _, ok := strings.Cut(region, "!"); ok {
+			if tab != "" && tab != id {
+				return nil, errors.New("range_a1 与指定的工作表不一致")
+			}
+		} else {
+			region = tab + "!" + region
+		}
+		if err := validSheetRange(region); err != nil {
+			return nil, err
+		}
+		token, err := s.spreadsheetToken(ctx, owner, identity, a)
+		if err != nil {
+			return nil, err
+		}
+		return s.Feishu(ctx, owner, identity, "GET", "/open-apis/sheets/v2/spreadsheets/"+token+"/values/"+region, nil, nil)
+	}
 	targets, err := list[Target](ctx, s.Store, owner, "target")
 	if err != nil {
 		return nil, err
@@ -17,21 +57,25 @@ func (s *Service) readSheetTool(ctx context.Context, owner, identity string, a m
 		if t.Source != "sheet" {
 			continue
 		}
-		if text(a, "name") != "" && (strings.Contains(strings.ToLower(t.Name), strings.ToLower(text(a, "name"))) || t.ID == text(a, "name")) || text(a, "url") != "" && t.URL == text(a, "url") {
+		byName := raw == "" && name != "" && (strings.Contains(strings.ToLower(t.Name), strings.ToLower(name)) || t.ID == name)
+		if (raw != "" && t.URL == raw) || byName {
 			cp := t
 			target = &cp
 			break
 		}
 	}
 	if target == nil {
-		if text(a, "url") == "" {
+		if raw == "" {
 			return nil, errors.New("请提供表格 url 或已配置目标 name")
 		}
-		target = &Target{ID: "read", OwnerID: owner, Source: "sheet", URL: text(a, "url"), Config: map[string]any{"discover_sheets": true, "only_mine": false, "range": "A1:AZ500", "header_row": 1}}
+		target = &Target{ID: "read", OwnerID: owner, Source: "sheet", URL: raw, Config: map[string]any{"discover_sheets": true, "only_mine": false, "range": "A1:AZ500", "header_row": 1}}
 		ctx, err = s.configuredReadContext(ctx, owner, target.URL)
 		if err != nil {
 			return nil, err
 		}
+	}
+	if target.Config == nil {
+		target.Config = map[string]any{}
 	}
 	if identity != "" {
 		target.Config["identity"] = identity
@@ -44,7 +88,21 @@ func (s *Service) readSheetTool(ctx context.Context, owner, identity string, a m
 	if readKind(ctx) != "app" {
 		target.Config["only_mine"] = boolean(a, "only_mine", false)
 	}
-	if !boolean(a, "refresh", true) && target.ID != "read" && boolean(a, "only_mine", false) {
+	if tab != "" {
+		if _, err := segment(tab); err != nil {
+			return nil, err
+		}
+		if access, _ := ctx.Value(readContextKey{}).(*readIdentity); access != nil && access.Kind == "app" {
+			allTabs := boolean(target.Config, "discover_sheets", false)
+			if access.TargetID != target.ID || boolean(target.Config, "discover_wiki_siblings", false) || (!allTabs && !contains(selectedSheetIDs(*target), tab)) {
+				return nil, errors.New("指定的工作表不在 App 授权范围内")
+			}
+		}
+		target.Config["sheet_ids"] = []string{tab}
+		target.Config["discover_sheets"] = false
+		target.Config["discover_wiki_siblings"] = false
+	}
+	if tab == "" && !boolean(a, "refresh", true) && target.ID != "read" && boolean(a, "only_mine", false) {
 		snapshot, e := s.readSnapshot(ctx, owner, target.ID)
 		if e == nil {
 			for _, item := range snapshot.Items {
@@ -70,7 +128,14 @@ func (s *Service) readSheetTool(ctx context.Context, owner, identity string, a m
 	if err != nil {
 		return nil, err
 	}
-	return map[string]any{"count": len(rows), "rows": rows, "cached": false}, nil
+	out := map[string]any{"count": len(rows), "rows": rows, "cached": false}
+	if tab != "" {
+		out["sheet_id"] = tab
+		if len(rows) == 0 && readKind(ctx) != "app" && !boolean(a, "only_mine", false) {
+			out["hint"] = "未解析到数据行。可使用表格 URL 和 range_a1 读取原始单元格，核对表头和行号后再写入。"
+		}
+	}
+	return out, nil
 }
 
 func (s *Service) searchWikiTool(ctx context.Context, owner, identity string, a map[string]any) (any, error) {

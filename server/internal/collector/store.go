@@ -167,7 +167,11 @@ func (s *memoryStore) Prune(_ context.Context, now time.Time) error {
 	}
 	for k, r := range s.records {
 		age := now.Sub(r.Updated)
-		remove := (r.Kind == "state" || r.Kind == "confirmation") && age > time.Hour
+		remove := (r.Kind == "state" || r.Kind == "confirmation" || r.Kind == employeePending) && age > time.Hour
+		if remove && r.Kind == "state" && r.Owner == "_notify" {
+			var g jobGrant
+			remove = json.Unmarshal(r.Body, &g) != nil || !now.Before(g.Expires)
+		}
 		if age > 30*24*time.Hour {
 			switch r.Kind {
 			case "event":
@@ -224,6 +228,20 @@ func (s *memoryStore) Prune(_ context.Context, now time.Time) error {
 }
 
 type pgStore struct{ db *sql.DB }
+
+// Legacy receipts contain only the message ID. Only the original success
+// identifies the sender. Before the owner option existed, all sends used the bot.
+func (s *pgStore) legacyNoticeSender(ctx context.Context, owner, message string) (string, error) {
+	var sender string
+	err := s.db.QueryRowContext(ctx, `SELECT COALESCE(metadata->>'sender','bot') FROM audit_logs
+		WHERE actor_id=$1 AND action='feishu.job_message' AND result='success'
+		AND metadata->>'message_id'=$2 AND created_at >= now() - interval '32 days'
+		ORDER BY created_at DESC LIMIT 1`, owner, message).Scan(&sender)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", errors.New("旧飞书回执缺少发件人审计，请核实后再发送")
+	}
+	return sender, err
+}
 
 func NewPostgresStore(db *sql.DB) Store { return &pgStore{db} }
 func (s *pgStore) Get(ctx context.Context, owner, kind, id string) (json.RawMessage, error) {
@@ -302,7 +320,10 @@ func (s *pgStore) Release(ctx context.Context, k, h string) error {
 
 func (s *pgStore) Prune(ctx context.Context, now time.Time) error {
 	_, err := s.db.ExecContext(ctx, `DELETE FROM collector_records WHERE
-		(kind IN ('state','confirmation') AND updated_at < $1) OR
+		(kind IN ('state','confirmation','employee_confirmation') AND updated_at < $1 AND
+		 CASE WHEN kind='state' AND owner_id='_notify' THEN
+		   COALESCE((body->>'Expires')::timestamptz <= $3, true)
+		 ELSE true END) OR
 		(kind IN ('match','call','job_notice','source_run') AND updated_at < $2) OR
         (kind='event' AND updated_at < $2 AND (owner_id,id) NOT IN (
            SELECT d.owner_id, ref->>'id' FROM collector_records d
@@ -311,7 +332,7 @@ func (s *pgStore) Prune(ctx context.Context, now time.Time) error {
         )) OR
 		(kind='run' AND updated_at < $2 AND body->>'status' IN ('success','failed','cancelled')) OR
         (kind='delivery' AND body->>'status' IN ('sent','cancelled','failed') AND updated_at < $2)`,
-		now.Add(-time.Hour), now.AddDate(0, 0, -30))
+		now.Add(-time.Hour), now.AddDate(0, 0, -30), now)
 	if err != nil {
 		return err
 	}

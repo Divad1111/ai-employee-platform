@@ -19,6 +19,19 @@ type progressAgent struct {
 func (a *progressAgent) Events() <-chan acp.Event               { return a.events }
 func (a *progressAgent) SetInquiryHandler(h acp.InquiryHandler) { a.ask = h }
 
+func TestIncompleteJobKeepsReplyAndReleasesSession(t *testing.T) {
+	m := NewManagers(nil, providers.NewRegistry())
+	a := newLifecycleAgent()
+	blocked := &acp.IncompleteError{Provider: "Codex", Evidence: "表格待核实"}
+	a.finish <- blocked
+	m.agentSess["s"] = a
+	m.sessions["s"] = &Session{ID: "s", EmployeeID: "e", Status: SessReady}
+	j, reply, err := m.RunJob(context.Background(), "j", "e", "s", "merge")
+	if err != blocked || reply != "reply" || j.Status != JobBlocked || !m.SessionReady("s") {
+		t.Fatal(j, reply, err)
+	}
+}
+
 func TestJobProgressAndApprovalResetIdleTimeout(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx, stop := WithJobTimeout(context.Background(), 0)

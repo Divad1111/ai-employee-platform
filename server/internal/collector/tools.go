@@ -64,6 +64,9 @@ func (p *Provider) Call(ctx context.Context, c *mcpserver.Caller, name string, a
 	}
 	defer func() {
 		status := "success"
+		if response, ok := result.(map[string]any); ok && response["status"] == "confirmation_required" {
+			status = "pending"
+		}
 		if err != nil {
 			status = "failed"
 		}
@@ -88,6 +91,9 @@ func (p *Provider) Call(ctx context.Context, c *mcpserver.Caller, name string, a
 	}
 	write := !boolean(object(def["annotations"]), "readOnlyHint", true)
 	if write {
+		if c.Kind == "employee" {
+			return s.employeeWrite(ctx, c, name, def, args)
+		}
 		if strings.HasPrefix(name, "delete_") {
 			if !c.CanDelete {
 				return nil, errors.New("删除操作需要独立删除权限")
@@ -433,7 +439,7 @@ func (s *Service) execute(ctx context.Context, c *mcpserver.Caller, name string,
 					target.Config["only_mine"] = boolean(a, "only_mine", true)
 				}
 				if id := text(a, "sheet_id"); id != "" {
-					configured := stringsOf(target.Config["sheet_ids"])
+					configured := selectedSheetIDs(target)
 					if len(configured) > 0 && !contains(configured, id) && !boolean(target.Config, "discover_sheets", false) {
 						continue
 					}
@@ -557,10 +563,9 @@ func (s *Service) execute(ctx context.Context, c *mcpserver.Caller, name string,
 			}
 		}
 		return out, nil
-	case "read_feishu_sheet", "read_feishu_sheet_metainfo", "list_feishu_sheet_tabs":
-		if name == "read_feishu_sheet" {
-			return s.readSheetTool(ctx, owner, identity, a)
-		}
+	case "read_feishu_sheet":
+		return s.readSheetTool(ctx, owner, identity, a)
+	case "read_feishu_sheet_metainfo", "list_feishu_sheet_tabs":
 		token, e := s.spreadsheetToken(ctx, owner, identity, a)
 		if e != nil {
 			return nil, e
@@ -569,31 +574,7 @@ func (s *Service) execute(ctx context.Context, c *mcpserver.Caller, name string,
 			tabs, e := s.sheetTabs(ctx, owner, identity, token)
 			return map[string]any{"sheets": tabs}, e
 		}
-		if name == "read_feishu_sheet_metainfo" {
-			return f("GET", "/open-apis/sheets/v2/spreadsheets/"+token+"/metainfo", nil, nil)
-		}
-		rangeA1 := valueOr(text(a, "range_a1"), text(a, "range"))
-		if rangeA1 == "" {
-			rangeA1 = "A1:AZ500"
-		}
-		sheet := text(a, "sheet_id")
-		if !strings.Contains(rangeA1, "!") {
-			if sheet == "" {
-				tabs, e := s.sheetTabs(ctx, owner, identity, token)
-				if e != nil {
-					return nil, e
-				}
-				if len(tabs) == 0 {
-					return nil, errors.New("没有可读工作表")
-				}
-				sheet = text(tabs[0], "sheet_id")
-			}
-			rangeA1 = sheet + "!" + rangeA1
-		}
-		if e := validSheetRange(rangeA1); e != nil {
-			return nil, e
-		}
-		return f("GET", "/open-apis/sheets/v2/spreadsheets/"+token+"/values/"+rangeA1, nil, nil)
+		return f("GET", "/open-apis/sheets/v2/spreadsheets/"+token+"/metainfo", nil, nil)
 	case "search_feishu_documents":
 		return f("POST", "/open-apis/search/v2/doc_wiki/search", nil, map[string]any{"query": text(a, "query"), "page_size": 50, "page_token": text(a, "page_token"), "doc_filter": map[string]any{}, "wiki_filter": map[string]any{}})
 	case "list_feishu_drive_files":

@@ -28,6 +28,27 @@ function inline(text: string): ReactNode[] {
   })
 }
 
+function tableCells(line: string) {
+  const cells = line.trim().split(/(?<!\\)\|/)
+  if (cells.length < 2) return []
+  if (cells[0] === '') cells.shift()
+  if (cells.at(-1) === '') cells.pop()
+  return cells.map(cell => cell.trim().replace(/\\\|/g, '|'))
+}
+
+function tableHeader(lines: string[], i: number) {
+  if (!lines[i].includes('|') || !lines[i + 1]?.includes('|')) return
+  const separators = tableCells(lines[i + 1])
+  if (!separators.length || !separators.every(cell => /^:?-+:?$/.test(cell))) return
+  const headers = tableCells(lines[i])
+  if (headers.length !== separators.length) return
+  return headers.map((title, col) => {
+    const marker = separators[col]
+    const textAlign = marker.endsWith(':') ? (marker.startsWith(':') ? 'center' : 'right') : 'left'
+    return { title, style: { textAlign } } as const
+  })
+}
+
 export function MarkdownView({ text }: { text: string }) {
   const lines = text.replace(/\r\n/g, '\n').split('\n')
   const blocks: ReactNode[] = []
@@ -78,9 +99,39 @@ export function MarkdownView({ text }: { text: string }) {
       i++
       continue
     }
+    const columns = tableHeader(lines, i)
+    if (columns) {
+      i += 2
+      const rows: string[][] = []
+      while (i < lines.length && !/^(?:```|#{1,3}\s|\s*[-*]\s)/.test(lines[i])) {
+        const cells = tableCells(lines[i])
+        if (!cells.length) break
+        rows.push(cells)
+        i++
+      }
+      blocks.push(
+        <div className="table-wrapper md-table" key={key++}>
+          <table className="table">
+            <thead>
+              <tr>{columns.map(({ title, style }, col) => (
+                <th key={col} scope="col" style={style}>{inline(title)}</th>
+              ))}</tr>
+            </thead>
+            <tbody>
+              {rows.map((row, index) => (
+                <tr key={index}>{columns.map(({ style }, col) => (
+                  <td key={col} style={style}>{inline(row[col] ?? '')}</td>
+                ))}</tr>
+              ))}
+            </tbody>
+          </table>
+        </div>,
+      )
+      continue
+    }
     const para: string[] = [line]
     i++
-    while (i < lines.length && lines[i].trim() !== '' && !lines[i].startsWith('```') && !/^#{1,3}\s+/.test(lines[i]) && !/^\s*[-*]\s+/.test(lines[i])) {
+    while (i < lines.length && lines[i].trim() !== '' && !lines[i].startsWith('```') && !/^#{1,3}\s+/.test(lines[i]) && !/^\s*[-*]\s+/.test(lines[i]) && !tableHeader(lines, i)) {
       para.push(lines[i])
       i++
     }

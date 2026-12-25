@@ -8,6 +8,7 @@ import { roleDisplayName } from '../lib/rbacLabels'
 import { usePerm } from '../stores/permissions'
 import { clearSession } from '../stores/session'
 import { McpUserAccess } from './mcp/McpUserAccess'
+import { PendingWrites } from './EmployeeWrites'
 import { PersonalFeishuAccount } from './PersonalFeishuAccount'
 import { CollectorIdentity } from './collector/CollectorIdentity'
 import './UserDetailPage.css'
@@ -207,6 +208,7 @@ export function UserDetailPage({ self = false }: { self?: boolean }) {
         </div>
       </div>
 
+      {isSelf && d.id === id && <PendingWrites key={id} />}
       {isSelf && d.id === id && <PersonalFeishuAccount key={id} username={d.username} revision={accountRevision} />}
 
       {(isSelf || canAll('mcp.grant')) &&

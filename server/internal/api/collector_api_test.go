@@ -12,6 +12,7 @@ import (
 	"github.com/ai-employee-platform/server/internal/audit"
 	"github.com/ai-employee-platform/server/internal/auth"
 	"github.com/ai-employee-platform/server/internal/collector"
+	"github.com/ai-employee-platform/server/internal/employee"
 	"github.com/ai-employee-platform/server/internal/mcp"
 	"github.com/ai-employee-platform/server/internal/mcpauth"
 	"github.com/ai-employee-platform/server/internal/mcpserver"
@@ -36,7 +37,9 @@ func TestCollectorSelfServiceIsolationAndServiceAudience(t *testing.T) {
 		return err == nil && u.Status == auth.StatusActive
 	}
 	wf := workflowmcp.NewService(workflowmcp.NewMemoryStore())
-	handler := api.NewRouter(api.Deps{Auth: authSvc, Audit: aud, MCPAuth: tokens, MCP: registry, Collector: service, WorkflowMCP: wf})
+	emps := employee.NewService(employee.NewMemoryStore(), aud, nil)
+	service.EmployeeWrites = &collector.EmployeeWrites{Employees: emps, MCP: registry, Tokens: tokens}
+	handler := api.NewRouter(api.Deps{Employees: emps, Auth: authSvc, Audit: aud, MCPAuth: tokens, MCP: registry, Collector: service, WorkflowMCP: wf})
 	admin := login(t, handler)
 	hash, _ := auth.HashPassword("test-password")
 	for _, id := range []string{"alice", "bob"} {
@@ -172,4 +175,38 @@ func TestCollectorSelfServiceIsolationAndServiceAudience(t *testing.T) {
 		t.Fatal("write revocation not effective")
 	}
 	expect("GET", "/api/collector/profile", collectorSecret, nil, 401)
+	emp, err := emps.Create(ctx, employee.CreateInput{Name: "assistant", OwnerUserID: "alice"}, "alice", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	binding, err := registry.BindEmployee(ctx, emp.ID, mcp.BindEmployeeInput{MCPServerID: "mcp-collector"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sender := "/api/employees/" + emp.ID + "/job-sender"
+	expect("GET", sender, collectorSecret, nil, 401)
+	expect("GET", sender, bob.Token, nil, 403)
+	expect("PUT", sender, admin, map[string]string{"sender": "owner"}, 403)
+	if view := expect("GET", sender, alice.Token, nil, 200); view["sender"] != "bot" || view["problem"] == nil {
+		t.Fatal(view)
+	}
+	expect("PUT", sender, alice.Token, map[string]string{"sender": "owner"}, 400)
+	expect("PUT", sender, alice.Token, map[string]string{"sender": "bot", "owner": "bob"}, 400)
+	expect("PUT", sender, alice.Token, map[string]string{"sender": "bot"}, 200)
+	expect("PUT", sender, alice.Token, map[string]string{"sender": "bot"}, 400)
+	path := "/api/employees/" + emp.ID + "/collector-writes"
+	inputPolicy := map[string]any{"binding_id": binding.ID, "modes": map[string]string{"create_feishu_docx": "direct"}}
+	expect("GET", path, bob.Token, nil, 403)
+	expect("PUT", path, bob.Token, inputPolicy, 403)
+	expect("GET", path, collectorSecret, nil, 401)
+	expect("GET", path, alice.Token, nil, 200)
+	saved := expect("PUT", path, alice.Token, inputPolicy, 200)["policy"].(map[string]any)
+	if saved["updated_by"] != "alice" {
+		t.Fatal(saved)
+	}
+	expect("PUT", path, alice.Token, inputPolicy, 400)
+	saved["modes"] = map[string]string{}
+	expect("PUT", path, admin, saved, 200)
+	expect("POST", "/api/collector/pending-writes/unknown", alice.Token, map[string]any{"approve": true, "arguments": map[string]string{}}, 400)
+	expect("GET", "/api/collector/pending-writes", collectorSecret, nil, 401)
 }
