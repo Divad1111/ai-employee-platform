@@ -13,7 +13,7 @@ import (
 )
 
 // Version 为 aew 构建版本号。
-const Version = "0.0.1-dev"
+const Version = "1.0.0"
 
 // Config 表示 Workstation 有效配置。
 type Config struct {
