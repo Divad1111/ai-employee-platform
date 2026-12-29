@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"strings"
 	"sync"
 	"time"
 
@@ -227,7 +228,15 @@ func (s *Server) handleUpstream(wsID string, stream aiev1.WorkerService_ConnectS
 		}
 		s.Presence.SetProviders(wsID, providers)
 		models := map[string][]reliability.ModelOption{}
+		problems := map[string]string{}
 		for _, cap := range hb.GetCapabilities() {
+			if cap.GetKey() == "model_error" {
+				name, reason, ok := strings.Cut(cap.GetValue(), ":")
+				if ok && (name == "antigravity" || name == "cursor" || name == "codex") && len(reason) > 0 && len(reason) <= 512 {
+					problems[name] = reason
+				}
+				continue
+			}
 			if cap.GetKey() != "model" || cap.GetValue() == "" {
 				continue
 			}
@@ -244,10 +253,15 @@ func (s *Server) handleUpstream(wsID string, stream aiev1.WorkerService_ConnectS
 			}
 			models[item.Provider] = append(models[item.Provider], reliability.ModelOption{ID: item.ID, Label: item.Label})
 		}
-		if len(models) > 0 && s.OnModels != nil {
+		s.Presence.SetModelReport(wsID, models, problems)
+		// A failed provider may include its in-memory fallback. It must not
+		// overwrite a successful persisted list or advance its freshness.
+		for name := range problems {
+			delete(models, name)
+		}
+		if (len(models) > 0 || len(problems) > 0) && s.OnModels != nil {
 			s.OnModels(wsID, models)
 		}
-		s.Presence.SetModels(wsID, models)
 		return stream.Send(&aiev1.ServerToWorker{
 			Body: &aiev1.ServerToWorker_HeartbeatAck{HeartbeatAck: &aiev1.HeartbeatAck{
 				MessageId:       hb.GetMeta().GetMessageId(),

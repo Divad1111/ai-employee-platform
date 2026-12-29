@@ -5,6 +5,7 @@ package daemon
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -75,6 +76,8 @@ type Daemon struct {
 
 	modelMu         sync.Mutex
 	modelCache      []heartbeat.ModelInfo
+	modelErrors     map[string]string
+	modelCheckedAt  time.Time
 	modelRefreshing bool
 	modelAgain      bool
 
@@ -390,7 +393,7 @@ func (d *Daemon) maintainControlPlane(ctx context.Context) {
 		sess := grpcclient.NewSession(cli, d.Opts.Journal)
 		sess.Outbox = &outbox.Dispatcher{Store: d.Outbox}
 		sess.HeartbeatInterval = 5 * time.Second
-		// 连上控制面（注册/重连）后上报一次运行时模型，不写服务端持久缓存。
+		// 连上控制面（注册/重连）后上报一次运行时模型。
 		sess.OnConnected = func() {
 			d.reportExecutions("")
 			go d.reportModels(context.Background())
@@ -454,6 +457,10 @@ func (d *Daemon) handleCommand(ctx context.Context, sess *grpcclient.Session, cm
 		payload := cmd.GetSyncSkills()
 		if payload == nil {
 			return nil
+		}
+		var meta struct{ Provider string }
+		if json.Unmarshal([]byte(cmd.GetPayloadJson()), &meta) == nil && meta.Provider == "antigravity" {
+			return antigravity.StageSkills(payload.GetEmployeeId(), payload.GetPackages())
 		}
 		_, err := skillsync.Sync(payload.GetPackages(), payload.GetTargetDir(), payload.GetPruneCursorNames())
 		return err
@@ -590,7 +597,10 @@ func (d *Daemon) handleCommand(ctx context.Context, sess *grpcclient.Session, cm
 			rec.Workspace = ""
 		}
 		if d.journal != nil {
-			if provider == "codex" {
+			if provider == "codex" || provider == "antigravity" {
+				if provider == "antigravity" {
+					rec.AntigravityKey = rand.Text()
+				}
 				ok, err := d.journal.begin(rec)
 				if err != nil {
 					_ = sess.EnqueueEvent(d.newEvent(jobID, "", empID, aiev1.EventType_EVENT_TYPE_JOB_FAILED, jobFailurePayload(ctx, err, map[string]string{})))
@@ -606,10 +616,10 @@ func (d *Daemon) handleCommand(ctx context.Context, sess *grpcclient.Session, cm
 				}
 			}
 		}
-		if startJob != nil {
+		if startJob != nil && provider != "antigravity" {
 			_, _ = skillsync.SyncFromStartJob(startJob)
 		}
-		mcpFingerprint := runtime.FingerprintMCPServers(mcpServers)
+		mcpFingerprint := runtime.SessionFingerprint(provider, mcpServers)
 		if activeSess != nil && activeSess.Status == runtime.SessBusy {
 			err := runtime.ErrActiveSession
 			_ = sess.EnqueueEvent(d.newEvent(jobID, activeSess.ID, empID, aiev1.EventType_EVENT_TYPE_JOB_FAILED,
@@ -627,7 +637,7 @@ func (d *Daemon) handleCommand(ctx context.Context, sess *grpcclient.Session, cm
 			_ = sess.EnqueueEvent(d.newEvent(jobID, sessID, empID, aiev1.EventType_EVENT_TYPE_SESSION_STARTED,
 				fmt.Sprintf(`{"status":"STARTING","provider":%q,"workspace_id":%q}`, provider, wsID)))
 			startCtx, startCancel := context.WithTimeout(ctx, 2*time.Minute)
-			_, err := d.Runtime.StartSessionWithMCP(startCtx, sessID, empID, wsID, provider, mcpServers, payload.Model)
+			started, err := d.Runtime.StartSessionWithMCP(startCtx, sessID, empID, wsID, provider, mcpServers, payload.Model)
 			startCancel()
 			if err != nil {
 				_ = sess.EnqueueEvent(d.newEvent(jobID, sessID, empID, aiev1.EventType_EVENT_TYPE_SESSION_ERROR,
@@ -636,6 +646,7 @@ func (d *Daemon) handleCommand(ctx context.Context, sess *grpcclient.Session, cm
 					fmt.Sprintf(`{"error":%q,"session_id":%q}`, err.Error(), sessID)))
 				return err
 			}
+			restoreContext = !started.NativeResumed
 			_ = sess.EnqueueEvent(d.newEvent(jobID, sessID, empID, aiev1.EventType_EVENT_TYPE_SESSION_READY,
 				fmt.Sprintf(`{"status":"READY","provider":%q,"workspace_id":%q}`, provider, wsID)))
 		}
@@ -685,6 +696,19 @@ func (d *Daemon) handleCommand(ctx context.Context, sess *grpcclient.Session, cm
 					"\n【本轮用户任务】\n" + effectivePrompt
 			}
 			var hook *codex.Recovery
+			if provider == "antigravity" {
+				run := antigravity.Execution{Key: rec.AntigravityKey}
+				if startJob != nil {
+					run.Skills = antigravity.ScopedSkills(empID, startJob.GetSkillPackages())
+				}
+				if deadline, ok := jobCtx.Deadline(); ok {
+					run.Deadline = deadline
+				}
+				jobCtx = antigravity.WithExecution(jobCtx, run)
+				if run.Key != "" {
+					defer d.cleanupAntigravity(rec)
+				}
+			}
 			if d.journal != nil && provider == "codex" {
 				probe := make(chan struct{}, 1)
 				d.probes.Store(jobID, probe)
@@ -696,6 +720,8 @@ func (d *Daemon) handleCommand(ctx context.Context, sess *grpcclient.Session, cm
 					Disconnected: func(reason string) { d.recoveryEvent(rec, "agent_disconnected", reason) },
 				}
 				jobCtx = codex.WithRecovery(jobCtx, hook)
+			}
+			if d.journal != nil && (provider == "codex" || provider == "antigravity") {
 				jobCtx = runtime.WithProgressObserver(jobCtx, func(at time.Time) {
 					if _, err := d.journal.Exec("UPDATE runs SET last=? WHERE job=? AND result IS NULL", at.Unix(), jobID); err != nil {
 						fmt.Printf("更新执行进度失败 job=%s: %v\n", jobID, err)
@@ -896,6 +922,7 @@ func (d *Daemon) handleAgentInquiry(ctx context.Context, jobID, empID string, in
 
 	payload, _ := json.Marshal(map[string]any{
 		"inquiry_id":  inquiryID,
+		"method":      inq.Method,
 		"job_id":      jobID,
 		"employee_id": empID,
 		"message":     inq.Message,
@@ -987,12 +1014,31 @@ func (d *Daemon) handleIPC(ctx context.Context, req ipc.Request) ipc.Response {
 			return errResp(err)
 		}
 		return okResult(map[string]any{"job": j, "reply": reply})
-	case "provider.detect":
+	case "provider.detect", "provider.models":
 		var p struct{ Name string }
 		_ = json.Unmarshal(req.Params, &p)
 		prov, err := d.Registry.Get(p.Name)
 		if err != nil {
 			return errResp(err)
+		}
+		if req.Method == "provider.models" {
+			d.modelMu.Lock()
+			defer d.modelMu.Unlock()
+			list := []heartbeat.ModelInfo{}
+			for _, item := range d.modelCache {
+				if item.Provider == p.Name {
+					list = append(list, item)
+				}
+			}
+			problem := d.modelErrors[p.Name]
+			if d.modelCheckedAt.IsZero() {
+				problem = "尚未完成首次同步，请检查控制面连接或在后台刷新模型列表"
+			}
+			return okResult(map[string]any{
+				"provider": p.Name, "models": list, "error": problem,
+				"cached": problem != "" && len(list) != 0, "refreshing": d.modelRefreshing,
+				"checked_at": d.modelCheckedAt,
+			})
 		}
 		info, err := prov.Detect(ctx)
 		if err != nil {
@@ -1092,22 +1138,15 @@ func (d *Daemon) doctor() ipc.Response {
 					}
 				}
 			} else if name == "antigravity" {
-				home, _ := os.UserHomeDir()
-				daemonDir := filepath.Join(home, ".gemini", "antigravity", "daemon")
-				entries, _ := os.ReadDir(daemonDir)
-				hasDaemon := false
-				for _, e := range entries {
-					if strings.HasPrefix(e.Name(), "ls_") && strings.HasSuffix(e.Name(), ".json") {
-						hasDaemon = true
-						break
+				if agy, ok := p.(*antigravity.Provider); ok {
+					ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+					models, err := agy.ListModels(ctx)
+					cancel()
+					if err != nil || len(models) == 0 {
+						status, detail = "WARN", antigravity.ModelErrorMessage(err)
+					} else {
+						status, detail = "OK", fmt.Sprintf("%s (已读取 %d 个模型)", info.Path, len(models))
 					}
-				}
-				if hasDaemon {
-					status = "OK"
-					detail = fmt.Sprintf("%s (LanguageServer 运行中)", info.Path)
-				} else {
-					status = "OK"
-					detail = fmt.Sprintf("%s (已检测到安装)", info.Path)
 				}
 			}
 			add("provider."+name, status, detail)
@@ -1182,8 +1221,16 @@ func (d *Daemon) reportModels(ctx context.Context) {
 }
 
 func (d *Daemon) collectAndSendModels(ctx context.Context) {
-	if d.Registry == nil {
+	out, problems := d.collectModels(ctx)
+	if len(out) == 0 && len(problems) == 0 {
 		return
+	}
+	d.sendModelReport(out, problems)
+}
+
+func (d *Daemon) collectModels(ctx context.Context) ([]heartbeat.ModelInfo, map[string]string) {
+	if d.Registry == nil {
+		return nil, nil
 	}
 	d.modelMu.Lock()
 	cached := append([]heartbeat.ModelInfo(nil), d.modelCache...)
@@ -1193,9 +1240,18 @@ func (d *Daemon) collectAndSendModels(ctx context.Context) {
 	for _, item := range cached {
 		byProv[item.Provider] = append(byProv[item.Provider], item)
 	}
-	cctx, cancel := context.WithTimeout(ctx, 25*time.Second)
+	// A slow provider must not consume the time budget of another provider.
+	cctx, cancel := context.WithTimeout(ctx, 22*time.Second)
 	defer cancel()
-	for _, name := range d.Registry.List() {
+	names := d.Registry.List()
+	type result struct {
+		name   string
+		models []providers.Model
+		err    error
+	}
+	results := make(chan result, len(names))
+	pending := map[string]bool{}
+	for _, name := range names {
 		prov, err := d.Registry.Get(name)
 		if err != nil {
 			continue
@@ -1206,8 +1262,31 @@ func (d *Daemon) collectAndSendModels(ctx context.Context) {
 		if !ok {
 			continue
 		}
-		models, err := lister.ListModels(cctx)
-		if err != nil {
+		pending[name] = true
+		go func() {
+			models, err := lister.ListModels(cctx)
+			results <- result{name, models, err}
+		}()
+	}
+	problems := map[string]string{}
+	for len(pending) != 0 {
+		var r result
+		select {
+		case <-cctx.Done():
+			for name := range pending {
+				problems[name] = "模型查询超时，请检查网络和本机 CLI"
+			}
+			clear(pending)
+			continue
+		case r = <-results:
+			delete(pending, r.name)
+		}
+		name, models := r.name, r.models
+		if r.err != nil || len(models) == 0 {
+			problems[name] = "未能获取模型，请检查工作站上的 CLI 安装和登录状态"
+			if name == "antigravity" && r.err != nil {
+				problems[name] = antigravity.ModelErrorMessage(r.err)
+			}
 			continue
 		}
 		items := make([]heartbeat.ModelInfo, 0, len(models))
@@ -1221,19 +1300,23 @@ func (d *Daemon) collectAndSendModels(ctx context.Context) {
 			}
 			items = append(items, heartbeat.ModelInfo{Provider: name, ID: m.ID, Label: label})
 		}
-		byProv[name] = items
+		if len(items) > 0 {
+			byProv[name] = items
+		}
 	}
 	var out []heartbeat.ModelInfo
-	for _, name := range d.Registry.List() {
+	for _, name := range names {
 		out = append(out, byProv[name]...)
-	}
-	if len(out) == 0 {
-		return
 	}
 	d.modelMu.Lock()
 	d.modelCache = out
+	d.modelErrors = problems
+	d.modelCheckedAt = time.Now()
 	d.modelMu.Unlock()
+	return out, problems
+}
 
+func (d *Daemon) sendModelReport(out []heartbeat.ModelInfo, problems map[string]string) {
 	sess := d.getActiveSession()
 	if sess == nil || d.Runtime == nil {
 		return
@@ -1244,13 +1327,14 @@ func (d *Daemon) collectAndSendModels(ctx context.Context) {
 		sample = d.Monitor.Sample()
 	}
 	_ = sess.SendHeartbeat(context.Background(), heartbeat.Stats{
-		Employees: uint32(e),
-		Sessions:  uint32(s),
-		CPU:       sample.CPUPercent,
-		Memory:    sample.MemoryPercent,
-		Disk:      sample.DiskPercent,
-		Providers: d.installedProviders(context.Background()),
-		Models:    out,
+		Employees:   uint32(e),
+		Sessions:    uint32(s),
+		CPU:         sample.CPUPercent,
+		Memory:      sample.MemoryPercent,
+		Disk:        sample.DiskPercent,
+		Providers:   d.installedProviders(context.Background()),
+		Models:      out,
+		ModelErrors: problems,
 	})
 }
 

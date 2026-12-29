@@ -19,6 +19,7 @@ import (
 // One journal per registered workstation. Never replay events under another identity.
 type journal struct{ *sql.DB }
 type execution struct {
+	AntigravityKey                    string
 	Job, Employee, Session, Workspace string
 	Started, Last                     time.Time
 	Timeout                           int32

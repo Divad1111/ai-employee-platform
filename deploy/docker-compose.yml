@@ -86,6 +86,8 @@ services:
       AIE_GRPC_LOCAL_GATEWAY: "172.30.20.1"
       AIE_GRPC_CERT_HOST: "${AIE_GRPC_CERT_HOST:-}"
       AIE_GRPC_ALLOWED_CIDRS: "${AIE_GRPC_ALLOWED_CIDRS:-}"
+      AIE_ENROLLMENT_LAN: "${AIE_ENROLLMENT_LAN:-}"
+      AIE_WEBHOOK_JIRA_ORIGINS: "${AIE_WEBHOOK_JIRA_ORIGINS:-}"
       AIE_SOFTWARE_ALLOWED_HOSTS: "${AIE_SOFTWARE_ALLOWED_HOSTS:-api.github.com,github.com,release-assets.githubusercontent.com,objects.githubusercontent.com}"
       AIE_SOFTWARE_SIGNING_KEY: "${AIE_SOFTWARE_SIGNING_KEY:-}"
       AIE_SEED_DEMO: "${AIE_SEED_DEMO:-0}"

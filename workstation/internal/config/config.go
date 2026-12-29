@@ -13,7 +13,7 @@ import (
 )
 
 // Version 为 aew 构建版本号。
-const Version = "1.0.0"
+const Version = "1.0.3"
 
 // Config 表示 Workstation 有效配置。
 type Config struct {
@@ -33,11 +33,11 @@ type Config struct {
 		RequireMTLS bool `yaml:"require_mtls"`
 	} `yaml:"security"`
 	// 解析后的便捷字段
-	Name                   string
-	ControlPlaneEndpoint   string
+	Name                     string
+	ControlPlaneEndpoint     string
 	ControlPlaneHTTPEndpoint string
-	MaxSessions            int
-	IdleTimeoutSec         int
+	MaxSessions              int
+	IdleTimeoutSec           int
 }
 
 // ProviderCfg 单个 Provider 配置（无密钥）。

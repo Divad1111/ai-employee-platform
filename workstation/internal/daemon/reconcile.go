@@ -10,7 +10,9 @@ import (
 
 	aiev1 "github.com/ai-employee-platform/gen/go/aie/v1"
 	"github.com/ai-employee-platform/gen/webhookpolicy"
+	"github.com/ai-employee-platform/workstation/internal/providers/antigravity"
 	"github.com/ai-employee-platform/workstation/internal/providers/codex"
+	"github.com/ai-employee-platform/workstation/internal/tokenusage"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -42,7 +44,11 @@ func (d *Daemon) reportExecutions(id string) {
 			default:
 			}
 		}
-		d.recoveryEvent(r, "recovery_check", "已找到本机执行记录，正在跟踪原任务")
+		reason := "已找到本机执行记录，正在跟踪原任务"
+		if r.AntigravityKey != "" {
+			reason = (antigravity.Execution{Key: r.AntigravityKey}).Health()
+		}
+		d.recoveryEvent(r, "recovery_check", reason)
 		if id != "" {
 			return
 		}
@@ -79,13 +85,16 @@ func addRecovered(m map[string]string, r execution, result *codex.NativeResult) 
 	if !result.Completed.IsZero() {
 		m["completed_at"] = result.Completed.UTC().Format(time.RFC3339Nano)
 	}
-	u := result.Usage
+	addRunUsage(m, r, "codex", result.Usage)
+}
+
+func addRunUsage(m map[string]string, r execution, provider string, u tokenusage.TokenUsage) {
 	if !u.HasAny() {
 		return
 	}
 	m["usage_status"] = u.UsageStatus
 	m["token_source"], m["usage_source"] = u.Source, u.Source
-	m["agent"], m["provider"] = "codex", "codex"
+	m["agent"], m["provider"] = provider, provider
 	m["provider_session_id"], m["provider_run_id"] = r.Session, r.Job+"-"+r.Session
 	for k, v := range map[string]int64{"input_tokens": u.InputTokens, "output_tokens": u.OutputTokens, "total_tokens": u.TotalTokens, "reasoning_output_tokens": u.ReasoningOutputTokens, "cached_input_tokens": u.CachedInputTokens, "cache_write_input_tokens": u.CacheWriteInputTokens, "cache_read_input_tokens": u.CacheReadInputTokens} {
 		m[k] = strconv.FormatInt(v, 10)
@@ -93,6 +102,10 @@ func addRecovered(m map[string]string, r execution, result *codex.NativeResult) 
 }
 
 func (d *Daemon) monitorOriginal(parent context.Context, r execution) {
+	if r.AntigravityKey != "" {
+		d.monitorAntigravity(parent, r)
+		return
+	}
 	ctx, cancel := context.WithCancel(parent)
 	d.jobCancelMu.Lock()
 	d.jobCancels[r.Job] = cancel

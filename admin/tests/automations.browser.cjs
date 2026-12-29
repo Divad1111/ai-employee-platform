@@ -60,7 +60,10 @@ const { csp } = require('./browserSecurity.cjs')
         } }
         if (p.endsWith('preview')) return json(payload)
         const run = { id: 'r2', automation_id: 'a1', job_id: 'j2', trigger_source: 'webhook_test', status: 'job_created', created_at: new Date().toISOString(), payload }
-        if (pending) Object.assign(run, { id: 'r3', job_id: undefined, status: 'pending_review' })
+        if (pending) {
+          payload.review_card = { status: 'sent' }
+          Object.assign(run, { id: 'r3', job_id: undefined, status: 'pending_review' })
+        }
         runs.unshift(run)
         return json(run, 202)
       }
@@ -116,6 +119,8 @@ const { csp } = require('./browserSecurity.cjs')
     await page.getByText('调用示例').waitFor()
     const hook = page.locator('.auto-hook-detail')
     await hook.getByText(/安全策略 · 受限执行/).click()
+    await hook.locator('.auto-policy fieldset > label select').first().selectOption('trusted')
+    await hook.getByText(/仅用于可信来源/).waitFor()
     await hook.getByRole('button', { name: '添加字段' }).click()
     await hook.getByLabel('字段路径').fill('order_id')
     await hook.locator('.auto-policy-row select').selectOption('id')
@@ -159,6 +164,7 @@ const { csp } = require('./browserSecurity.cjs')
     await click('确认投递')
     const waiting = page.locator('.auto-history > div').filter({ hasText: '待审核' })
     await waiting.locator('summary').click()
+    await waiting.getByText(/已向规则创建人发送飞书私聊审批/).waitFor()
     await click('批准执行')
     await page.getByRole('dialog').getByRole('button', { name: '确认' }).click()
     await page.locator('.auto-history a[href="/jobs/j3"]').waitFor()

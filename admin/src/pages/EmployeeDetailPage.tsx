@@ -43,6 +43,8 @@ type WsNode = {
   name: string
   status: string
   providers?: string[]
+  version?: string
+  model_errors?: Record<string, string>
   models?: Record<string, Array<{ id: string; label: string }>>
 }
 
@@ -177,13 +179,14 @@ export function EmployeeDetailPage() {
       { id: 'gpt-4o', label: 'GPT-4o' },
       { id: 'o3-mini', label: 'o3-mini' },
     ],
-    antigravity: [
-      { id: 'gemini-2.5-pro', label: 'Gemini 2.5 Pro (推荐)' },
-      { id: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash' },
-      { id: 'gemini-2.0-flash', label: 'Gemini 2.0 Flash' },
-      { id: 'claude-3-7-sonnet', label: 'Claude 3.7 Sonnet' },
-    ],
   }
+
+  const selectedNode = workstations.find(w => w.id === wsId)
+  const hasModels = !!selectedNode?.models?.[provider]?.length
+  const modelWarning = selectedNode?.model_errors?.[provider] ||
+    (provider === 'antigravity' && selectedNode?.version === '1.0.0'
+      ? '此工作站的 aew 1.0.0 不支持 Antigravity 模型查询和指定模型执行，请升级到 1.0.1 或更高版本。'
+      : '')
 
   const modelOptions = useMemo(() => {
     const ws = workstations.find((w) => w.id === wsId)
@@ -208,10 +211,9 @@ export function EmployeeDetailPage() {
     setModelsLoading(true)
     setError('')
     try {
-      const data = await apiPost<{
-        models?: WsNode['models']
-        providers?: string[]
-      }>(`/workstations/${encodeURIComponent(wsId)}/models/refresh`, {})
+      const data = await apiPost<Pick<WsNode, 'models' | 'providers' | 'model_errors' | 'version'>>(
+        `/workstations/${encodeURIComponent(wsId)}/models/refresh`, {},
+      )
       if (seq !== modelsReq.current) return
       setWorkstations((prev) =>
         prev.map((w) =>
@@ -219,6 +221,8 @@ export function EmployeeDetailPage() {
             ? {
                 ...w,
                 models: data.models ?? w.models,
+                model_errors: data.model_errors ?? {},
+                version: data.version || w.version,
                 providers: data.providers?.length ? data.providers : w.providers,
               }
             : w,
@@ -226,7 +230,10 @@ export function EmployeeDetailPage() {
       )
     } catch (e) {
       if (seq === modelsReq.current) {
-        setError(e instanceof Error ? e.message : '拉取模型列表失败')
+        const reason = e instanceof Error ? e.message : '拉取模型列表失败'
+        setWorkstations(prev => prev.map(w => w.id === wsId
+          ? { ...w, model_errors: { ...w.model_errors, [provider]: reason } }
+          : w))
       }
     } finally {
       if (seq === modelsReq.current) setModelsLoading(false)
@@ -558,9 +565,16 @@ export function EmployeeDetailPage() {
         <div className="panel-header">
           <div>
             <h2>核心配置与资源绑定</h2>
-            <p>模型列表优先使用服务端缓存；缓存为空时自动同步，也可以手动刷新</p>
+            <p>模型列表优先使用服务端缓存，缓存为空时打开列表会自动同步，也可以手动刷新。</p>
           </div>
         </div>
+        {modelWarning && !modelsLoading && (
+          <div role="alert" style={{ margin: '0 0 1rem', padding: '0.75rem 1rem', borderRadius: 8, color: '#854d0e', background: '#fef9c3', overflowWrap: 'anywhere' }}>
+            <strong>{provider === 'antigravity' ? 'Antigravity' : provider} 模型同步失败</strong>
+            <div>{modelWarning}</div>
+            <div>{hasModels ? '当前显示上次成功同步的模型，实际可用性以工作站账号为准。' : '暂无可用缓存。处理后请点击“刷新模型列表”。'}</div>
+          </div>
+        )}
         <fieldset disabled={!canEdit} style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}>
         <form className="inline-form" onSubmit={onSaveBindings}>
           <label style={{ display: 'flex', flexDirection: 'column', gap: '0.2rem', fontSize: '0.82rem', fontWeight: 600 }}>

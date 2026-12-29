@@ -27,6 +27,7 @@ import (
 	"github.com/ai-employee-platform/workstation/internal/ipc"
 	"github.com/ai-employee-platform/workstation/internal/platform"
 	"github.com/ai-employee-platform/workstation/internal/providers"
+	"github.com/ai-employee-platform/workstation/internal/providers/antigravity"
 	"github.com/ai-employee-platform/workstation/internal/service"
 	"github.com/ai-employee-platform/workstation/internal/termcolor"
 	"github.com/ai-employee-platform/workstation/internal/updater"
@@ -109,6 +110,7 @@ func printHelp() {
   aew session start|stop --id SES-1 ...
   aew job run --id JOB-1 --employee EMP-1 --session SES-1 --prompt "..."
   aew agent detect|install|update|uninstall [--provider cursor|codex|antigravity]
+  aew agent models --provider antigravity   (最近同步的模型、缓存及失败原因)
   aew update check|install|rollback
   aew config show
   aew help`)
@@ -380,14 +382,16 @@ func runJob(args []string) error {
 
 func runAgent(args []string) error {
 	if len(args) == 0 {
-		return fmt.Errorf("用法: aew agent detect|install|update|uninstall [--provider cursor|codex|antigravity]")
+		return fmt.Errorf("用法: aew agent detect|models|install|update|uninstall [--provider cursor|codex|antigravity]")
 	}
 	switch args[0] {
-	case "detect":
-		fs := flag.NewFlagSet("agent-detect", flag.ContinueOnError)
+	case "detect", "models":
+		fs := flag.NewFlagSet("agent-"+args[0], flag.ContinueOnError)
 		name := fs.String("provider", "cursor", "")
-		_ = fs.Parse(args[1:])
-		raw, err := ipcCall("provider.detect", map[string]string{"Name": *name})
+		if err := fs.Parse(args[1:]); err != nil {
+			return err
+		}
+		raw, err := ipcCall("provider."+args[0], map[string]string{"Name": *name})
 		if err != nil {
 			return err
 		}
@@ -403,6 +407,16 @@ func runAgent(args []string) error {
 		pubkey := fs.String("pubkey", "", "CP 下发的 ed25519 公钥 base64（Q-06 B）")
 		_ = fs.Parse(args[1:])
 		if *file == "" {
+			if *name == "antigravity" {
+				if *ver == "dev" {
+					*ver = ""
+				}
+				if err := (&antigravity.Installer{}).Install(context.Background(), providers.InstallSpec{Version: *ver}); err != nil {
+					return err
+				}
+				fmt.Printf("已校验并安装 AEW 管理的 agy，位置为 %s。首次使用请运行该程序的 login 子命令，显式配置的 provider 路径优先。\n", antigravity.ManagedPath())
+				return nil
+			}
 			return fmt.Errorf("需要 --file")
 		}
 		content, err := os.ReadFile(*file)
@@ -423,6 +437,9 @@ func runAgent(args []string) error {
 		fs := flag.NewFlagSet("agent-uninstall", flag.ContinueOnError)
 		name := fs.String("provider", "cursor", "")
 		_ = fs.Parse(args[1:])
+		if *name == "antigravity" && antigravity.ManagedInstalled() {
+			return (&antigravity.Installer{}).Uninstall(context.Background())
+		}
 		paths := platform.Detect()
 		inst, err := providers.NewInstaller(paths.DataDir(), "")
 		if err != nil {

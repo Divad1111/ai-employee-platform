@@ -45,6 +45,7 @@ export type AutomationRun = {
 }
 
 export type WebhookDelivery = {
+  review_card?: { status: string }
   check?: {
     risk: string
     reasons?: string[]

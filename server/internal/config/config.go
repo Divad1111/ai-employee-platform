@@ -3,6 +3,7 @@ package config
 import (
 	"fmt"
 	"net"
+	"net/netip"
 	"net/url"
 	"os"
 	"strings"
@@ -17,6 +18,8 @@ type Config struct {
 	Env             string
 	RequireAdminMFA bool
 	TrustedProxies  []*net.IPNet
+	// EnrollmentLAN 保留宿主机地址，掩码限制可配置的注册来源范围。
+	EnrollmentLAN netip.Prefix
 	// GRPCAllowedCIDRs 在 TLS 握手前限制工作站来源。
 	GRPCAllowedCIDRs []*net.IPNet
 	GRPCCertHosts    []string
@@ -71,6 +74,13 @@ func Load() (*Config, error) {
 		}
 		cfg.TrustedProxies = append(cfg.TrustedProxies, network)
 	}
+	if raw := strings.TrimSpace(os.Getenv("AIE_ENROLLMENT_LAN")); raw != "" {
+		p, err := netip.ParsePrefix(raw)
+		if err != nil || !validEnrollmentLAN(p) {
+			return nil, fmt.Errorf("AIE_ENROLLMENT_LAN 必须是内网主机 IPv4 地址及前缀长度")
+		}
+		cfg.EnrollmentLAN = p
+	}
 	if err := cfg.loadGRPCNetwork(); err != nil {
 		return nil, err
 	}
@@ -78,6 +88,19 @@ func Load() (*Config, error) {
 		return nil, err
 	}
 	return cfg, nil
+}
+
+func validEnrollmentLAN(p netip.Prefix) bool {
+	if !p.Addr().Is4() || p.Bits() < 31 && (p == p.Masked() || !p.Contains(p.Addr().Next())) {
+		return false
+	}
+	for _, block := range []string{"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"} {
+		private := netip.MustParsePrefix(block)
+		if private.Contains(p.Addr()) && p.Bits() >= private.Bits() {
+			return true
+		}
+	}
+	return false
 }
 
 func (cfg *Config) loadGRPCNetwork() error {

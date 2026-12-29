@@ -157,6 +157,7 @@ type Service struct {
 	ClaimEvent     func(context.Context, string, time.Duration) (bool, error)
 	eventObserver  func(context.Context, IncomingEvent)
 	writeAction    func(context.Context, string, string, string, string, bool) error
+	webhookAction  func(context.Context, string, string, string, bool) error
 	seenEvent      map[string]time.Time
 	Sender         Sender
 	Jobs           JobCreator
@@ -529,10 +530,22 @@ func (s *Service) rebuildLarkLocked() {
 			inq := s.Inquiry
 			taskConversations := s.TaskConversations
 			handler := s.writeAction
+			review := s.webhookAction
 			s.mu.RUnlock()
-			if handler != nil && event != nil && event.Event != nil && event.Event.Action != nil {
+			if event != nil && event.Event != nil && event.Event.Action != nil {
 				v := event.Event.Action.Value
-				if v["action"] == "collector_write" {
+				if v["action"] == "webhook_review" {
+					toast := &callback.Toast{Type: "warning", Content: "审批已处理、规则已变更或当前账号无权操作，请在平台核对"}
+					id, _ := v["request_id"].(string)
+					decision, _ := v["decision"].(string)
+					if review != nil && event.Event.Operator != nil && event.Event.Context != nil &&
+						(decision == "approve" || decision == "reject") &&
+						review(ctx, id, event.Event.Operator.OpenID, event.Event.Context.OpenMessageID, decision == "approve") == nil {
+						toast = &callback.Toast{Type: "success", Content: "已收到审批操作，请以卡片更新结果为准"}
+					}
+					return &callback.CardActionTriggerResponse{Toast: toast}, nil
+				}
+				if handler != nil && v["action"] == "collector_write" {
 					toast := &callback.Toast{Type: "warning", Content: "申请已失效或当前账号无权操作，请在平台核对"}
 					id, _ := v["request_id"].(string)
 					owner, _ := v["owner_id"].(string)
@@ -701,6 +714,12 @@ func (s *Service) SendMessageWithKey(ctx context.Context, receiveIDType, receive
 		content = BuildMessageCard("平台消息", content).MustJSON()
 	}
 	return s.sendCardJSON(ctx, receiveIDType, receiveID, content, key, "")
+}
+
+func (s *Service) SetWebhookAction(fn func(context.Context, string, string, string, bool) error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.webhookAction = fn
 }
 
 func (s *Service) SetWriteAction(fn func(context.Context, string, string, string, string, bool) error) {

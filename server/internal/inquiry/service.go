@@ -121,6 +121,7 @@ func (s *Service) HandleInquiryEvent(ctx context.Context, wsID string, ev *aiev1
 		return
 	}
 	var payload struct {
+		Method     string          `json:"method"`
 		AllowText  bool            `json:"allow_text"`
 		InquiryID  string          `json:"inquiry_id"`
 		JobID      string          `json:"job_id"`
@@ -175,6 +176,12 @@ func (s *Service) HandleInquiryEvent(ctx context.Context, wsID string, ev *aiev1
 	}
 	if chatID == "" && s.feishu != nil && empID != "" {
 		chatID = s.feishu.ResolveTargetChat(empID)
+	}
+	// Tool parameters should only be visible to the verified approver.
+	if payload.Method == "antigravity.permission" {
+		chatID = approver
+		payload.AllowText = false
+		options = []InquiryOption{{OptionID: "allow-once", Name: "批准本次调用"}, {OptionID: "deny", Name: "拒绝"}}
 	}
 
 	empName := empID
@@ -242,10 +249,18 @@ func (s *Service) HandleInquiryEvent(ctx context.Context, wsID string, ev *aiev1
 
 	// 任务状态机切为 WAITING_APPROVAL
 	if s.jobs != nil && jobID != "" {
-		if err := s.transition(ctx, jobID, job.StatusWaitingApproval, "workstation_inquiry", wsID, map[string]string{
-			"inquiry_id": inquiryID,
-		}); err != nil {
-			return
+		// A reattached worker supersedes its old card, but the same job can
+		// still be waiting. Avoid an invalid WAITING_APPROVAL self-transition.
+		if j.Status != job.StatusWaitingApproval {
+			meta := map[string]string{"inquiry_id": inquiryID}
+			if j.Status == job.StatusUnknown && payload.Method == "antigravity.permission" {
+				if err := s.transition(ctx, jobID, job.StatusRunning, "workstation_resume", wsID, meta); err != nil {
+					return
+				}
+			}
+			if err := s.transition(ctx, jobID, job.StatusWaitingApproval, "workstation_inquiry", wsID, meta); err != nil {
+				return
+			}
 		}
 		_ = s.jobs.AppendEvent(ctx, jobID, "INQUIRY_CREATED", map[string]string{
 			"inquiry_id": inquiryID,
@@ -259,7 +274,7 @@ func (s *Service) HandleInquiryEvent(ctx context.Context, wsID string, ev *aiev1
 		for i, o := range options {
 			cardOpts[i] = feishu.InquiryCardOption{OptionID: o.OptionID, Name: o.Name}
 		}
-		card := feishu.BuildInquiryCard(jobID, feishu.FormatEmployee(empName, empID), inquiryID, msgText, cardOpts, inq.AllowText)
+		card := feishu.BuildInquiryCard(jobID, feishu.FormatEmployee(empName, empID), inquiryID, msgText, cardOpts, payload.AllowText)
 		send := func(ctx context.Context) error {
 			_, sdkSender := s.feishu.Sender.(*feishu.SDKSender)
 			if s.feishu.Sender != nil && !sdkSender {
@@ -446,8 +461,9 @@ func (s *Service) ResolveInquiry(ctx context.Context, inquiryID, optionID, optio
 		return nil, fmt.Errorf("请示 %s 不存在或已失效", inquiryID)
 	}
 	if inq.Status != "PENDING" {
+		snapshot := *inq
 		s.mu.Unlock()
-		return inq, fmt.Errorf("请示 %s 已于 %s 完成处理 (状态=%s)", inquiryID, feishu.FormatCardTime(inq.ResolvedAt), inq.Status)
+		return &snapshot, fmt.Errorf("请示 %s 已于 %s 完成处理 (状态=%s)", inquiryID, feishu.FormatCardTime(snapshot.ResolvedAt), snapshot.Status)
 	}
 
 	if s.byJob[inq.JobID] != inq {
@@ -528,7 +544,7 @@ func (s *Service) ResolveInquiry(ctx context.Context, inquiryID, optionID, optio
 	delete(s.byJob, inq.JobID)
 	resolved := *inq
 	s.mu.Unlock()
-	_ = s.jobs.AppendEvent(ctx, inq.JobID, "INQUIRY_RESOLVED", meta)
+	_ = s.jobs.AppendEvent(ctx, resolved.JobID, "INQUIRY_RESOLVED", meta)
 	s.updateSubmittedCard(resolved)
 
 	return &resolved, nil

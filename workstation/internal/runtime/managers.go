@@ -17,6 +17,7 @@ import (
 	"github.com/ai-employee-platform/workstation/internal/acp"
 	"github.com/ai-employee-platform/workstation/internal/platform"
 	"github.com/ai-employee-platform/workstation/internal/providers"
+	"github.com/ai-employee-platform/workstation/internal/providers/antigravity"
 	"github.com/ai-employee-platform/workstation/internal/tokenusage"
 	codexusage "github.com/ai-employee-platform/workstation/internal/tokenusage/codex"
 	cursorusage "github.com/ai-employee-platform/workstation/internal/tokenusage/cursor"
@@ -72,6 +73,7 @@ type Session struct {
 	Provider       string
 	Model          string
 	MCPFingerprint string
+	NativeResumed  bool `json:"-"`
 	Status         string
 	PID            int
 }
@@ -128,6 +130,7 @@ func NewManagers(paths platform.Paths, reg *providers.Registry) *Managers {
 	usageReg := tokenusage.NewRegistry()
 	usageReg.Register(codexusage.New())
 	usageReg.Register(cursorusage.New())
+	usageReg.Register(antigravity.UsageProvider{})
 	return &Managers{
 		Paths:          paths,
 		Registry:       reg,
@@ -216,7 +219,7 @@ func (m *Managers) StartSessionWithMCP(ctx context.Context, sessID, employeeID, 
 	}
 	s := &Session{
 		ID: sessID, EmployeeID: employeeID, WorkspaceID: workspaceID,
-		WorkspacePath: wsPath, Provider: provider, Model: model, MCPFingerprint: FingerprintMCPServers(mcpServers), Status: SessStarting,
+		WorkspacePath: wsPath, Provider: provider, Model: model, MCPFingerprint: SessionFingerprint(provider, mcpServers), Status: SessStarting,
 	}
 	m.sessions[sessID] = s
 	m.mu.Unlock()
@@ -246,10 +249,22 @@ func (m *Managers) StartSessionWithMCP(ctx context.Context, sessID, employeeID, 
 	}
 	m.mu.Lock()
 	m.agentSess[sessID] = agent
+	if native, ok := agent.(interface{ ConversationID() string }); ok && provider == "antigravity" {
+		s.NativeResumed = native.ConversationID() != ""
+	}
 	s.Status = SessReady
 	m.mu.Unlock()
 	m.emit("session.status", map[string]string{"session_id": sessID, "status": SessReady})
 	return s, nil
+}
+
+// An agy session keeps the exact forwarding headers, including rotating credentials.
+func SessionFingerprint(provider string, servers []any) string {
+	if provider == "antigravity" && len(servers) > 0 {
+		raw, _ := json.Marshal(servers)
+		return fmt.Sprintf("%x", sha256.Sum256(raw))
+	}
+	return FingerprintMCPServers(servers)
 }
 
 // FingerprintMCPServers identifies the effective server configuration passed
@@ -367,7 +382,13 @@ func (m *Managers) RunJobWithEvents(ctx context.Context, jobID, employeeID, sess
 			defer cancelInquiries()
 			// One Feishu decision at a time per job. Parallel tool calls must not supersede each other.
 			gate := make(chan struct{}, 1)
-			setter.SetInquiryHandler(func(_ context.Context, inq acp.Inquiry) (string, error) {
+			setter.SetInquiryHandler(func(request context.Context, inq acp.Inquiry) (string, error) {
+				inquiryCtx, finish := context.WithCancel(inquiryCtx)
+				defer finish()
+				if request != nil {
+					stop := context.AfterFunc(request, finish)
+					defer stop()
+				}
 				select {
 				case gate <- struct{}{}:
 					defer func() { <-gate }()

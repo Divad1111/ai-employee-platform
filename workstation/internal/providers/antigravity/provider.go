@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -80,16 +79,16 @@ func (p *Provider) Detect(ctx context.Context) (*providers.InstallInfo, error) {
 
 // lookupAntigravity 查找本机 Antigravity 可执行文件或 agentapi。
 func lookupAntigravity() string {
-	for _, bin := range []string{"agy", "antigravity", "language_server"} {
-		if p, err := exec.LookPath(bin); err == nil {
-			return p
-		}
+	if cli := lookupCLI(); cli != "" {
+		return cli
+	}
+	if legacy := lookupLegacy(); legacy != "" {
+		return legacy
 	}
 
 	home, _ := os.UserHomeDir()
 	candidates := []string{
 		filepath.Join(home, ".gemini", "antigravity", "bin", "agentapi.bat"),
-		filepath.Join(home, ".local", "bin", "agy"),
 		filepath.Join(home, ".local", "bin", "antigravity"),
 	}
 
@@ -98,12 +97,6 @@ func lookupAntigravity() string {
 		candidates = append(candidates,
 			filepath.Join(os.Getenv("LOCALAPPDATA"), "Programs", "antigravity", "resources", "bin", "language_server.exe"),
 			filepath.Join(os.Getenv("LOCALAPPDATA"), "Programs", "antigravity", "Antigravity.exe"),
-			filepath.Join(os.Getenv("LOCALAPPDATA"), "antigravity", "bin", "agy.cmd"),
-			filepath.Join(os.Getenv("LOCALAPPDATA"), "antigravity", "bin", "agy.exe"),
-			filepath.Join(home, ".gemini", "bin", "agy.cmd"),
-			filepath.Join(home, ".gemini", "bin", "agy.exe"),
-			filepath.Join(home, ".local", "bin", "agy.cmd"),
-			filepath.Join(home, ".local", "bin", "agy.exe"),
 		)
 		sysDrive := os.Getenv("SystemDrive")
 		if sysDrive == "" {
@@ -191,10 +184,6 @@ func (p *Provider) Start(ctx context.Context, spec providers.StartSpec) (provide
 		p.Proc.Allow(info.Path)
 	}
 
-	p.mu.Lock()
-	p.state = StateStarting
-	p.mu.Unlock()
-
 	sid := spec.SessionID
 	if sid == "" {
 		sid = "ses-antigravity"
@@ -204,7 +193,21 @@ func (p *Provider) Start(ctx context.Context, spec providers.StartSpec) (provide
 	if useFake {
 		sess = &fakeSessionWrapper{p: p, id: sid, acp: p.ACP.Open(sid)}
 	} else {
-		cmd, args, err := resolveAgentAPI(info.Path)
+		model := strings.TrimSpace(spec.Model)
+		if model != "" && !validModelID(model) {
+			return nil, errors.New("Antigravity 模型 ID 格式无效，请从最新模型列表选择")
+		}
+		var cmd string
+		var args []string
+		if model != "" || len(spec.MCPServers) > 0 || isCLI(info.Path) {
+			// The GUI sidecar has no documented model selection flag.
+			cmd = cliPath(info.Path)
+			if cmd == "" {
+				return nil, errNeedCLI
+			}
+		} else {
+			cmd, args, err = resolveAgentAPI(info.Path)
+		}
 		if err != nil {
 			p.mu.Lock()
 			p.state = StateError
@@ -213,9 +216,17 @@ func (p *Provider) Start(ctx context.Context, spec providers.StartSpec) (provide
 		}
 		p.Proc.Allow(cmd)
 		realSess := NewRealSession(sid, cmd, args, spec.WorkspacePath)
+		realSess.model = model
+		realSess.servers = spec.MCPServers
+		if isCLI(cmd) && spec.EmployeeID != "" && spec.SessionID != "" {
+			realSess.restore(spec.EmployeeID)
+		}
 		sess = realSess
 	}
 
+	p.mu.Lock()
+	p.state = StateStarting
+	p.mu.Unlock()
 	if err := sess.Start(ctx); err != nil {
 		p.mu.Lock()
 		p.state = StateError
@@ -253,8 +264,23 @@ func (p *Provider) Stop(ctx context.Context, sessionID string) error {
 func (p *Provider) Status(_ context.Context, sessionID string) (*providers.SessionStatus, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if _, ok := p.sessions[sessionID]; !ok {
+	agent, ok := p.sessions[sessionID]
+	if !ok {
 		return &providers.SessionStatus{SessionID: sessionID, State: p.state}, nil
+	}
+	if s, ok := agent.(*RealSession); ok {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		state := StateReady
+		switch {
+		case s.stopped:
+			state = StateStopping
+		case s.busy:
+			state = StateBusy
+		case !s.ready:
+			state = StateError
+		}
+		return &providers.SessionStatus{SessionID: sessionID, State: state}, nil
 	}
 	return &providers.SessionStatus{SessionID: sessionID, State: StateReady}, nil
 }
@@ -285,7 +311,7 @@ func (w *fakeSessionWrapper) Send(ctx context.Context, input []byte) (string, er
 }
 func (w *fakeSessionWrapper) Stop(ctx context.Context) error { return w.acp.Stop(ctx) }
 
-// Installer V1 Detect-only。
+// Installer manages only the AEW copy of the official CLI.
 type Installer struct {
 	Path string
 }
@@ -294,14 +320,14 @@ func (i *Installer) Detect(ctx context.Context) (*providers.InstallInfo, error) 
 	return NewProvider(nil, i.Path).Detect(ctx)
 }
 
-func (i *Installer) Install(context.Context, providers.InstallSpec) error {
-	return errors.New("V1 不支持 Registry 下载；请本机安装 Antigravity 或配置 providers.antigravity.path")
+func (i *Installer) Install(ctx context.Context, spec providers.InstallSpec) error {
+	return downloadCLI(ctx, spec.Version)
 }
 
-func (i *Installer) Update(context.Context, providers.UpdateSpec) error {
-	return i.Install(context.Background(), providers.InstallSpec{})
+func (i *Installer) Update(ctx context.Context, spec providers.UpdateSpec) error {
+	return downloadCLI(ctx, spec.Version)
 }
 
 func (i *Installer) Uninstall(context.Context) error {
-	return errors.New("V1 不支持自动卸载")
+	return removeCLI()
 }

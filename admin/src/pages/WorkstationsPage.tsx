@@ -7,6 +7,7 @@ import { EntityName } from '../components/EntityName'
 import { IconAlertTriangle, IconCheckCircle, IconPlus, IconRefresh, IconServer, IconTerminal, IconTrash } from '../components/Icons'
 import { PageFeatureGuide } from '../components/PageFeatureGuide'
 import { PromptDialog } from '../components/PromptDialog'
+import { EnrollmentIPs } from '../components/EnrollmentIPs'
 import { AlertDialog } from '../components/AlertDialog'
 import { usePerm } from '../stores/permissions'
 import { formatDateTime } from '../lib/time'
@@ -36,12 +37,14 @@ type TokenResult = {
 }
 
 export function WorkstationsPage() {
-  const { can } = usePerm()
+  const { can, roles } = usePerm()
   const canEnroll = can('enrollment.write')
   const canWrite = can('workstation.write')
   const [items, setItems] = useState<WS[]>([])
   const [loading, setLoading] = useState(false)
   const [showEnroll, setShowEnroll] = useState(false)
+  const [showIPs, setShowIPs] = useState(false)
+  const canManageIPs = roles.includes('SUPER_ADMIN') && can('system.write')
   const [msg, setMsg] = useState('')
 
   // 删除相关状态
@@ -252,7 +255,12 @@ aew service status`
           <h1>工作站计算节点 (Workstations)</h1>
           <p>承载 AI 数字员工本地 Runtime、工具链沙箱与代码操作环境的主机节点</p>
         </div>
-        <div style={{ display: 'flex', gap: '0.6rem' }}>
+        <div style={{ display: 'flex', gap: '0.6rem', flexWrap: 'wrap' }}>
+          {canManageIPs && (
+            <button type="button" className="btn-ghost" aria-expanded={showIPs} onClick={() => setShowIPs(!showIPs)}>
+              {showIPs ? '收起注册 IP 白名单' : '注册 IP 白名单'}
+            </button>
+          )}
           {canEnroll ? (
           <button
             type="button"
@@ -272,6 +280,8 @@ aew service status`
         </div>
       </header>
 
+      {canManageIPs && showIPs && <EnrollmentIPs totpEnabled={totpEnabled} />}
+
       {msg ? (
         <div className="badge badge-ok" style={{ display: 'block', padding: '0.65rem 1rem', marginBottom: '1rem', fontSize: '0.86rem' }}>
           ✅ {msg}
@@ -280,11 +290,11 @@ aew service status`
 
       <PageFeatureGuide
         title="工作站节点接入、证书分发与保活架构指引"
-        summary="Workstation 是连接在物理主机或云虚拟机上的轻量级执行节点（aew），通过纯出站双向长连接实现零外网开放端口的绝对安全通信。"
+        summary="工作站（aew）主动连接控制面。启用注册白名单后，请先核对新电脑的来源 IP，再使用一次性令牌注册。"
         steps={[
           {
             step: '1',
-            title: '生成一性接入令牌 (Enrollment)',
+            title: '生成一次性接入令牌 (Enrollment)',
             desc: '在后台生成包含有效期的临时注册 Token，为新机器注入信任基础。',
             tag: '凭证下发',
           },

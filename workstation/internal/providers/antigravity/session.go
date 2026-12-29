@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/ai-employee-platform/workstation/internal/acp"
+	"github.com/ai-employee-platform/workstation/internal/tokenusage"
 )
 
 // TranscriptStep 对应 transcript.jsonl 中单步记录。
@@ -35,10 +36,16 @@ type RealSession struct {
 	workspacePath  string
 	agentCmd       string
 	agentArgs      []string
+	model          string
+	servers        []any
+	cacheFile      string
 	conversationID string
 	brainDir       string
 	mu             sync.Mutex
 	ready          bool
+	busy           bool
+	usage          tokenusage.TokenUsage
+	missingUsage   bool
 	stopped        bool
 	events         chan acp.Event
 	inquiryHandler acp.InquiryHandler
@@ -57,7 +64,7 @@ func NewRealSession(sessionID, agentCmd string, agentArgs []string, workspacePat
 		agentCmd:      agentCmd,
 		agentArgs:     agentArgs,
 		brainDir:      brainDir,
-		events:        make(chan acp.Event, 16),
+		events:        make(chan acp.Event, 256),
 	}
 }
 
@@ -83,12 +90,19 @@ func (s *RealSession) SetInquiryHandler(h acp.InquiryHandler) {
 
 func (s *RealSession) Send(ctx context.Context, input []byte) (string, error) {
 	s.mu.Lock()
-	if !s.ready || s.stopped {
+	if !s.ready || s.stopped || s.busy {
 		s.mu.Unlock()
 		return "", acp.ErrNotStarted
 	}
 	handler := s.inquiryHandler
+	s.busy = true
+	s.usage = tokenusage.TokenUsage{}
+	s.missingUsage = false
 	s.mu.Unlock()
+	defer func() { s.mu.Lock(); s.busy = false; s.mu.Unlock() }()
+	if run, ok := ctx.Value(runKey{}).(Execution); ok && run.Key != "" && !run.worker && isCLI(s.agentCmd) {
+		return s.launch(ctx, run, input, handler)
+	}
 	const questionPrefix = "【玩家选择】"
 	instruction := acp.ResultInstructions + " 如需玩家选择，请先仅返回【玩家选择】及 JSON 对象，包含 question 字符串和 options 字符串数组，等待答复再继续。"
 	prompt := instruction + "\n\n" + string(input)
@@ -156,6 +170,12 @@ func (s *RealSession) Send(ctx context.Context, input []byte) (string, error) {
 }
 
 func (s *RealSession) sendTurn(ctx context.Context, prompt string) (string, error) {
+	if isCLI(s.agentCmd) {
+		return s.runCLI(ctx, prompt)
+	}
+	if ext := strings.ToLower(filepath.Ext(s.agentCmd)); ext == ".bat" || ext == ".cmd" {
+		return "", errors.New("旧版 agentapi 批处理无法安全传递任务文本，请安装并登录 agy")
+	}
 	var startLineCount int
 
 	if s.conversationID == "" {
@@ -164,15 +184,14 @@ func (s *RealSession) sendTurn(ctx context.Context, prompt string) (string, erro
 		args := append([]string{}, s.agentArgs...)
 		args = append(args, "new-conversation", "--title="+title, prompt)
 
-		cmd := buildCommand(ctx, s.agentCmd, args, s.workspacePath)
-		out, err := cmd.CombinedOutput()
+		out, diag, err := runCommand(ctx, s.agentCmd, args, s.workspacePath, nil, 1<<20)
 		if err != nil {
-			return "", fmt.Errorf("调用 agentapi new-conversation 失败: %w, 输出: %s", err, string(out))
+			return "", classifyError(ctx, err, diag, errors.New("Antigravity agentapi 新建会话失败"))
 		}
 
 		convID, err := parseConversationID(out)
-		if err != nil {
-			return "", fmt.Errorf("解析 conversationId 失败: %w (原始输出: %s)", err, string(out))
+		if err != nil || !conversationIDPattern.MatchString(convID) {
+			return "", errors.New("Antigravity agentapi 未返回有效会话 ID")
 		}
 		s.mu.Lock()
 		s.conversationID = convID
@@ -186,10 +205,9 @@ func (s *RealSession) sendTurn(ctx context.Context, prompt string) (string, erro
 		args := append([]string{}, s.agentArgs...)
 		args = append(args, "send-message", s.conversationID, prompt)
 
-		cmd := buildCommand(ctx, s.agentCmd, args, s.workspacePath)
-		out, err := cmd.CombinedOutput()
+		_, diag, err := runCommand(ctx, s.agentCmd, args, s.workspacePath, nil, 1<<20)
 		if err != nil {
-			return "", fmt.Errorf("调用 agentapi send-message 失败: %w, 输出: %s", err, string(out))
+			return "", classifyError(ctx, err, diag, errors.New("Antigravity agentapi 发送消息失败"))
 		}
 	}
 
@@ -297,7 +315,7 @@ func scanResponse(path string, consumed *int, progress func(string)) (string, bo
 		}
 		if step.Source == "MODEL" && step.Type == "PLANNER_RESPONSE" {
 			if step.Status == "ERROR" {
-				return "", true, fmt.Errorf("agent 发生错误: %s", step.Content)
+				return "", true, classifyError(context.Background(), nil, step.Content, errors.New("Antigravity agentapi 报告执行失败"))
 			}
 			if len(step.ToolCalls) == 0 && step.Content != "" && step.Status == "DONE" {
 				lastPlannerContent = step.Content
@@ -359,7 +377,7 @@ func parseConversationID(out []byte) (string, error) {
 			}
 		}
 	}
-	return "", fmt.Errorf("未能从输出中提取 conversationId: %s", string(out))
+	return "", errors.New("未能从输出中提取 conversationId")
 }
 
 func buildCommand(ctx context.Context, agentCmd string, args []string, dir string) *exec.Cmd {

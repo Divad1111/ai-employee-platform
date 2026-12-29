@@ -78,6 +78,7 @@ const (
 	SourceCalendar        = "calendar"         // 日历任务链
 	SourceWebhook         = "webhook"          // 入站 Webhook
 	SourceWebhookReviewed = "webhook_reviewed" // 逐单审核后才按员工权限派发
+	SourceWebhookTrusted  = "webhook_trusted"  // 受信任规则自动派发
 	SourceAPI             = "api"              // 开放 API
 	SourceSystem          = "system"           // 系统内置/初始化
 )

@@ -29,6 +29,7 @@ type View struct {
 	DiskPercent     float64                  `json:"disk_percent"`
 	Providers       []string                 `json:"providers,omitempty"`
 	Models          map[string][]ModelOption `json:"models,omitempty"`
+	ModelErrors     map[string]string        `json:"model_errors,omitempty"`
 }
 
 // ModelOption 某个驱动引擎下可选的模型。
@@ -139,9 +140,13 @@ func (s *Service) Get(ctx context.Context, id string) View {
 			v.DiskPercent = disk
 		}
 		v.Providers = s.Presence.Providers(id)
+		v.Version, v.ModelErrors = s.Presence.ModelStatus(id)
 		if reported := s.Presence.Models(id); len(reported) > 0 {
-			v.Models = make(map[string][]ModelOption, len(reported))
+			if v.Models == nil {
+				v.Models = make(map[string][]ModelOption, len(reported))
+			}
 			for name, list := range reported {
+				v.Models[name] = nil
 				for _, item := range list {
 					v.Models[name] = append(v.Models[name], ModelOption{ID: item.ID, Label: item.Label})
 				}
@@ -182,11 +187,14 @@ func (s *Service) CacheModels(ctx context.Context, wsID string, models map[strin
 	return cache.SaveModelCache(ctx, wsID, models)
 }
 
-// CacheModelsOnRefresh 仅在有用户主动刷新请求等待时落库；普通连接上报只更新 Presence。
+// CacheModelsOnRefresh 在首次上线时也保存 Antigravity 模型，断线后可继续查看。
 func (s *Service) CacheModelsOnRefresh(ctx context.Context, wsID string, models map[string][]ModelOption) error {
 	s.modelMu.Lock()
 	if !s.refreshPending[wsID] {
 		s.modelMu.Unlock()
+		if list := models["antigravity"]; len(list) != 0 {
+			return s.CacheModels(ctx, wsID, map[string][]ModelOption{"antigravity": list})
+		}
 		return nil
 	}
 	delete(s.refreshPending, wsID)
@@ -268,7 +276,12 @@ func (m *MemoryMeta) SaveModelCache(_ context.Context, id string, models map[str
 		copyModels[provider] = append([]ModelOption(nil), list...)
 	}
 	m.mu.Lock()
-	m.models[id] = copyModels
+	if m.models[id] == nil {
+		m.models[id] = make(map[string][]ModelOption)
+	}
+	for provider, list := range copyModels {
+		m.models[id][provider] = list
+	}
 	m.modelsAt[id] = time.Now().UTC()
 	m.mu.Unlock()
 	return nil

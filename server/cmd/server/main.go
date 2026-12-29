@@ -27,6 +27,7 @@ import (
 	"github.com/ai-employee-platform/server/internal/artifact"
 	"github.com/ai-employee-platform/server/internal/audit"
 	"github.com/ai-employee-platform/server/internal/auth"
+	"github.com/ai-employee-platform/server/internal/authz"
 	"github.com/ai-employee-platform/server/internal/automation"
 	"github.com/ai-employee-platform/server/internal/backup"
 	backupdb "github.com/ai-employee-platform/server/internal/backup/database"
@@ -675,6 +676,34 @@ func main() {
 		},
 	}
 	feishuSvc.SetWriteAction(collectorSvc.DecideWriteCard)
+	autoSvc.ReviewCards = &automation.ReviewCards{
+		Send: feishuSvc.SendWriteCard, Patch: feishuSvc.PatchMessageCard, PublicURL: cfg.PublicServerURL,
+		Resolve: func(ctx context.Context, a *automation.Automation) (string, string, string, error) {
+			u, err := users.FindByID(ctx, a.CreatedBy)
+			if err != nil || u == nil || u.Status != auth.StatusActive {
+				return "", "", "", auth.ErrForbidden
+			}
+			perms, err := users.ListPermissionGrants(ctx, u.Roles)
+			if err != nil {
+				return "", "", "", err
+			}
+			var grants []authz.Grant
+			for _, p := range perms {
+				grants = append(grants, authz.Grant{Name: p.Code, Scope: authz.Scope(p.Scope)})
+			}
+			scope := authz.Resolve(grants, "automation.write")
+			e, err := empSvc.Get(ctx, a.EmployeeID)
+			if err != nil || e == nil || scope == authz.ScopeNONE || (scope != authz.ScopeALL && e.OwnerUserID != u.ID) {
+				return "", "", "", auth.ErrForbidden
+			}
+			to, err := collectorSvc.FeishuAccountStatus(ctx, u.ID)
+			if err != nil || !to.Available || to.NeedsRebind || to.OpenID == "" {
+				return "", "", "", auth.ErrForbidden
+			}
+			return to.AppID, to.OpenID, e.Name, nil
+		},
+	}
+	feishuSvc.SetWebhookAction(autoSvc.DecideReviewCard)
 	sched.PrepareCollector = collectorSvc.PrepareCollector
 	sched.PrepareNotifications = jobNotifier.Prepare
 	feishuSvc.SetEventObserver(func(ctx context.Context, ev feishu.IncomingEvent) {
@@ -782,10 +811,17 @@ func main() {
 		}
 	}()
 
+	var enrollmentIPs api.EnrollmentIPStore
+	if pgSQL != nil {
+		enrollmentIPs = statepg.New(pgSQL, "enrollment")
+	} else if cfg.EnrollmentLAN.IsValid() {
+		fatal("启用注册 IP 白名单需要 PostgreSQL")
+	}
 	httpHandler := api.NewRouter(api.Deps{
-		Config:     cfg,
-		Auth:       authSvc,
-		Enrollment: enrollSvc,
+		Config:        cfg,
+		Auth:          authSvc,
+		Enrollment:    enrollSvc,
+		EnrollmentIPs: enrollmentIPs,
 
 		CA:              ca,
 		Employees:       empSvc,

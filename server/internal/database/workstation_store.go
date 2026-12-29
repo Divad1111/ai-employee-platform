@@ -56,7 +56,7 @@ func (s *PostgresWorkstationStore) SaveModelCache(ctx context.Context, id string
 		INSERT INTO workstations (id,name,model_options_json,model_options_updated_at,created_at,updated_at)
 		VALUES ($1,$1,$2::jsonb,NOW(),NOW(),NOW())
 		ON CONFLICT (id) DO UPDATE SET
-			model_options_json=EXCLUDED.model_options_json,
+			model_options_json=workstations.model_options_json || EXCLUDED.model_options_json,
 			model_options_updated_at=NOW(),updated_at=NOW()`, id, string(data))
 	return err
 }

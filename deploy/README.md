@@ -29,6 +29,7 @@ Windows 使用内置 PowerShell 运行 `generate-env.ps1 -Domain ... -ServerImag
 
 - **内置 Caddy**：配置 `AIE_DOMAIN`、`AIE_PUBLIC_SERVER_URL`，确认宿主机 80/443 可用，在线验签启动时加 `--public`，本地 Compose 使用 `--profile public`。公网域名需正确 DNS/证书验证条件；内网 IP 使用本地 CA，客户端需安装根证书，详见完整手册。
 - **已有 HTTPS 代理**：不启动 gateway。将 `/api/*`、`/mcp` 转发至回环 API 端口，其余路径转发至回环 Admin 端口；保留 Host、正确覆盖转发头，并按真实代理来源配置 `AIE_TRUSTED_PROXIES`。不同宿主机上的代理不能直接访问这些回环端口。
+- **Windows 同时保留本机及局域网入口**：参见 [局域网工作站接入与注册 IP 白名单](windows-lan/README.md)。如果 Docker 转发会隐藏客户端地址，请在宿主机过滤来源，使用受信任的网关传递真实 IP。
 - **远程工作站**：默认 `AIE_GRPC_BIND_IP=127.0.0.1` 只允许本机连接。改成服务器内网 IP 时，必须同时设置 `AIE_GRPC_ALLOWED_CIDRS`，例如 `192.168.4.0/24`，并在宿主机防火墙中只允许这些工作站来源访问 9090。控制面进程会在 TLS 握手前丢弃其他来源，HTTPS gateway 不代理 gRPC。
 
 控制面会校验实际 TCP 来源。NAT 或代理隐藏来源时，在转发前限制来源，不要把共享代理地址作为全部工作站的放行依据。非回环绑定缺少允许网段时启动失败。工作站按连接地址校验证书 SAN，默认涵盖公共 URL 的主机、具体绑定 IP 和本机地址。使用独立域名时加设 `AIE_GRPC_CERT_HOST=grpc.example.com`，重建控制面后再升级工作站。

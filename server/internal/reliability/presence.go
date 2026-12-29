@@ -35,6 +35,7 @@ type wsPresence struct {
 	DiskPercent   float64
 	Providers     []string
 	Models        map[string][]ModelOption
+	ModelErrors   map[string]string
 	ModelsAt      time.Time
 }
 
@@ -112,7 +113,13 @@ type ModelOption struct {
 
 // SetModels 记录工作站上报的模型，按引擎分组。空结果不覆盖。
 func (p *Presence) SetModels(wsID string, models map[string][]ModelOption) {
-	if len(models) == 0 {
+	p.SetModelReport(wsID, models, nil)
+}
+
+// SetModelReport records completed refreshes, including failures with no models.
+// Regular heartbeats never erase the last report.
+func (p *Presence) SetModelReport(wsID string, models map[string][]ModelOption, problems map[string]string) {
+	if len(models) == 0 && len(problems) == 0 {
 		return
 	}
 	p.mu.Lock()
@@ -122,15 +129,36 @@ func (p *Presence) SetModels(wsID string, models map[string][]ModelOption) {
 		w = &wsPresence{Status: StatusOnline, LastHeartbeat: p.nowFunc()}
 		p.byWS[wsID] = w
 	}
-	next := make(map[string][]ModelOption, len(models))
-	for name, list := range models {
-		next[name] = append([]ModelOption(nil), list...)
+	if w.Models == nil {
+		w.Models = make(map[string][]ModelOption)
 	}
-	w.Models = next
+	for name, list := range models {
+		if len(list) > 0 && (problems[name] == "" || len(w.Models[name]) == 0) {
+			w.Models[name] = append([]ModelOption(nil), list...)
+		}
+	}
+	w.ModelErrors = make(map[string]string, len(problems))
+	for name, problem := range problems {
+		w.ModelErrors[name] = problem
+	}
 	w.ModelsAt = p.nowFunc()
 }
 
-// ModelsUpdatedAt 返回该工作站最近一次成功上报模型的时间。
+func (p *Presence) ModelStatus(wsID string) (string, map[string]string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	w := p.byWS[wsID]
+	if w == nil {
+		return "", nil
+	}
+	out := make(map[string]string, len(w.ModelErrors))
+	for name, problem := range w.ModelErrors {
+		out[name] = problem
+	}
+	return w.Version, out
+}
+
+// ModelsUpdatedAt 返回该工作站最近一次模型报告的时间，包括失败。
 func (p *Presence) ModelsUpdatedAt(wsID string) time.Time {
 	p.mu.Lock()
 	defer p.mu.Unlock()

@@ -26,6 +26,9 @@ func webhookStamp(a *Automation) string {
 	c.LastFiredAt = nil
 	c.UpdatedAt = time.Time{}
 	raw, _ := json.Marshal(c)
+	if strings.Contains(a.Prompt, "payload.jira_url") {
+		raw = append(raw, []byte("\x00jira-v1:"+jiraOrigins())...)
+	}
 	return fmt.Sprintf("%x", sha256.Sum256(raw))
 }
 
@@ -97,6 +100,9 @@ func (s *Service) ReviewWebhook(ctx context.Context, a *Automation, id string, a
 		return nil, ErrReviewConflict
 	}
 	d.Check.Reviewer = actor
+	if d.Receipt != nil && d.Receipt.MessageID != "" {
+		defer s.finishReviewCard(ctx, a, d.Receipt.MessageID, approve, r)
+	}
 	if !approve {
 		now := time.Now().UTC()
 		d.Check.Decision = "rejected"

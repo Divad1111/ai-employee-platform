@@ -52,7 +52,7 @@ func (p *WebhookSecurity) normalize() error {
 	if p.MaxChars == 0 {
 		p.MaxChars = 2000
 	}
-	if (p.Execution != "restricted" && p.Execution != "review") ||
+	if (p.Execution != "restricted" && p.Execution != "review" && p.Execution != "trusted") ||
 		(p.OnRisk != "review" && p.OnRisk != "block" && p.OnRisk != "log") ||
 		p.MaxKB < 1 || p.MaxKB > 1024 || p.MaxChars < 1 || p.MaxChars > 65536 || len(p.Fields) > 100 {
 		return fmt.Errorf("%w: 执行模式、风险策略或大小限制无效", ErrInvalidInput)

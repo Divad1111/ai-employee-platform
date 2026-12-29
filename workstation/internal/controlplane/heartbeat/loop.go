@@ -22,6 +22,8 @@ type Stats struct {
 	Providers []string
 	// Models 各引擎当前账号可用的模型。
 	Models []ModelInfo
+	// ModelErrors 仅传递安全的用户提示，不能包含原始命令输出。
+	ModelErrors map[string]string
 }
 
 // ModelInfo 心跳上报的一条模型。
@@ -102,6 +104,11 @@ func Build(workstationID, version, messageID string, now time.Time, st Stats) *a
 			continue
 		}
 		hb.Capabilities = append(hb.Capabilities, &aiev1.Capability{Key: "provider", Value: name})
+	}
+	for provider, reason := range st.ModelErrors {
+		if provider != "" && reason != "" {
+			hb.Capabilities = append(hb.Capabilities, &aiev1.Capability{Key: "model_error", Value: provider + ":" + reason})
+		}
 	}
 	for _, m := range st.Models {
 		if m.Provider == "" || m.ID == "" {

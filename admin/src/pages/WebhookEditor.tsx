@@ -148,7 +148,7 @@ export function WebhookEditor({ prompt, onChange, body, onBody, rule, onReload, 
           <strong>渲染结果</strong>{preview.redacted && <span className="auto-chip">已脱敏</span>}
           <pre className="mono">{preview.rendered_prompt}</pre>
         </div>}
-        {result && <div className="ok-msg" role="status">{result.job_id ? <>测试任务已创建　<Link to={'/jobs/' + result.job_id}>查看任务</Link></> : result.status === 'pending_review' ? '已提交，请在记录中审核。' : '已被安全策略拦截。'}</div>}
+        {result && <div className="ok-msg" role="status">{result.job_id ? <>测试任务已创建　<Link to={'/jobs/' + result.job_id}>查看任务</Link></> : result.status === 'pending_review' ? reviewNotice(result.payload) : '已被安全策略拦截。'}</div>}
       </details>
       {error && <div className="error" role="alert">{error}</div>}
       <ConfirmDialog open={confirm} title="确认测试投递？" danger={false} busy={busy}
@@ -167,6 +167,16 @@ export function SavedWebhookEditor({ rule, initialBody, onReload, onTest }: {
   const [body, setBody] = useState(initialBody ?? exampleBody)
   return <WebhookEditor rule={rule} prompt={draft} onChange={setDraft} body={body} onBody={setBody}
     security={security} onSecurity={setSecurity} onReload={onReload} onTest={onTest} />
+}
+
+function reviewNotice(payload?: AutomationRun['payload']) {
+  switch (payload?.review_card?.status) {
+    case 'sent': return '已向规则创建人发送飞书私聊审批，也可在此处理。'
+    case 'unavailable': return '飞书审批不可用，请检查创建人的飞书绑定和权限。投递仍待审核，可在此处理。'
+    case 'failed': return '飞书卡片发送失败，投递仍待审核，请在此处理。'
+    case 'platform_only': return '内容过长，已发送飞书提醒，请在平台核对全文后审批。'
+    default: return '已提交，请在记录中审核。'
+  }
 }
 
 export function DeliveryDetails({ run, onReviewed }: { run: AutomationRun; onReviewed?: () => void }) {
@@ -208,6 +218,7 @@ export function DeliveryDetails({ run, onReviewed }: { run: AutomationRun; onRev
       {error && <span className="auto-failure" role="alert">{error}</span>}
       {payload && <div className="auto-webhook-output">
         <SecurityResult check={payload.check} />
+        {run.status === 'pending_review' && <div role="status">{reviewNotice(payload)}</div>}
         <div className="auto-meta"><span>来源 IP　{payload.ip || '—'}</span>
           {payload.time && <span>{formatDateTime(payload.time)}</span>}
           {payload.redacted && <span className="auto-chip">已脱敏</span>}
@@ -220,7 +231,7 @@ export function DeliveryDetails({ run, onReviewed }: { run: AutomationRun; onRev
           <button type="button" className="btn-sm" onClick={() => setAction('approve')}>批准执行</button>
           <button type="button" className="btn-ghost btn-sm" onClick={() => setAction('reject')}>拒绝投递</button>
           <ConfirmDialog open={!!action} busy={deciding} title={action === 'approve' ? '批准并创建真实任务？' : '拒绝此投递？'}
-            description={action === 'approve' ? (payload.check?.execution === 'review' ? '将按员工现有权限运行，可能执行命令、访问文件和外部工具。请核对数据和指令。' : '将使用独立的 Codex 只读会话执行。') : '拒绝后不会创建任务。'}
+            description={action === 'approve' ? (payload.check?.execution === 'review' || payload.check?.execution === 'trusted' ? '将按员工现有权限运行，可能执行命令、访问文件和外部工具。请核对数据和指令。' : '将使用独立的 Codex 只读会话执行。') : '拒绝后不会创建任务。'}
             onCancel={() => { if (!deciding) setAction(undefined) }} onConfirm={() => void review()} />
         </div>}
       </div>}

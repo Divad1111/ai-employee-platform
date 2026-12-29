@@ -21,17 +21,22 @@ export function PolicyEditor({ value, onChange, busy }: {
     change({ fields: fields.map((f, i) => index === i ? { ...f, ...patch } : f) })
   return (
     <details className="auto-policy">
-      <summary>安全策略 · {value.execution === 'review' ? '逐单审核' : '受限执行'} · 风险{actions[value.on_risk]}</summary>
+      <summary>安全策略 · {value.execution === 'trusted' ? '无需审批' : value.execution === 'review' ? '逐单审核' : '受限执行'} · 风险{actions[value.on_risk]}</summary>
       <fieldset disabled={busy}>
         <label>执行权限
           <select value={value.execution} onChange={e => change({ execution: e.target.value })}>
             <option value="restricted">受限执行 · Codex 只读</option>
             <option value="review">逐单审核 · 批准后按员工权限执行</option>
+            <option value="trusted">无需审批 · 按员工权限自动执行</option>
           </select>
         </label>
         <small className="muted">{value.execution === 'restricted'
           ? '仅支持升级后的 Codex 工作站。使用独立会话，禁用平台工具和工作流。无法确认限制时停止执行。'
-          : '所有投递都要人工审核。批准后将按员工原有权限执行，可能访问工作区、运行命令或调用工具。'}</small>
+          : value.execution === 'trusted'
+            ? '仅用于可信来源。通过安全检查后自动创建任务，测试投递也会执行。可修改文件、运行命令或调用工具。工具自身的审批仍然生效。'
+            : '待审核投递会私发给规则创建人绑定的飞书账号。可在飞书或平台确认，批准后按员工权限执行。'}</small>
+        {value.on_risk === 'review' && value.execution !== 'review' && <small>命中风险规则时暂停执行，并向规则创建人发送飞书审批。</small>}
+        {value.execution === 'trusted' && value.on_risk === 'log' && <small role="alert" className="auto-failure">仅记录会让高风险投递也自动执行。建议选择直接拦截。</small>}
         <label>命中注入风险时
           <select value={value.on_risk} onChange={e => change({ on_risk: e.target.value })}>
             <option value="block">直接拦截</option>
@@ -78,7 +83,7 @@ export function SecurityResult({ check }: Pick<WebhookDelivery, 'check'>) {
       {check.risk === 'high' ? '高风险' : check.risk === 'low' ? '未命中风险规则' : '校验失败'} · {actions[check.decision]}
     </strong>
     {check.reasons?.length ? <div>{check.reasons.join('、')}</div> : null}
-    <div>{check.execution === 'review' ? '逐单审核 · 批准后使用员工权限' : 'Codex 受限执行'} · 风险{actions[check.on_risk]}</div>
+    <div>{check.execution === 'trusted' ? '无需审批 · 按员工权限自动执行' : check.execution === 'review' ? '逐单审核 · 批准后使用员工权限' : 'Codex 受限执行'} · 风险{actions[check.on_risk]}</div>
     <div>字段校验{check.validation === 'passed' ? '通过' : '失败'} · 已过滤 {check.filtered} 个字段</div>
     {check.reviewer && <div>审核人 {check.reviewer}</div>}
   </div>

@@ -101,6 +101,7 @@ export function JobSourceBadge({ source }: { source?: string }) {
           日历任务
         </span>
       )
+    case 'webhook_trusted':
     case 'webhook_reviewed':
     case 'webhook':
       return (

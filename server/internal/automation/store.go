@@ -33,6 +33,7 @@ type Store interface {
 
 	SaveRun(ctx context.Context, r *Run) error
 	ClaimReview(ctx context.Context, id, automationID string) (bool, error)
+	SaveReviewReceipt(context.Context, string, *ReviewReceipt) (bool, error)
 	GetRun(ctx context.Context, id string) (*Run, error)
 	GetRunByIdempotency(ctx context.Context, key string) (*Run, error)
 	GetRunByJobID(ctx context.Context, jobID string) (*Run, error)

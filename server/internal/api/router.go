@@ -59,6 +59,7 @@ type Deps struct {
 	Auth   *auth.Service
 
 	Enrollment      *enrollment.Service
+	EnrollmentIPs   EnrollmentIPStore
 	CA              *certca.Authority
 	Employees       *employee.Service
 	Workspaces      *workspace.Service
@@ -143,6 +144,8 @@ func NewRouter(d Deps) http.Handler {
 	mux.HandleFunc("DELETE /api/quotas", d.requirePerm("quota.update", d.handleDeleteQuota))
 
 	mux.HandleFunc("GET /api/enrollment/endpoint", d.handleEnrollmentEndpoint)
+	mux.HandleFunc("GET /api/enrollment/allowed-ips", d.requirePerm("system.write", d.requireSuperAdmin(d.handleEnrollmentIPs)))
+	mux.HandleFunc("PUT /api/enrollment/allowed-ips", d.requirePermStepUp("system.write", d.requireSuperAdmin(d.handleEnrollmentIPs)))
 	mux.HandleFunc("POST /api/enrollment/tokens", d.requirePerm("enrollment.write", d.handleCreateToken))
 	mux.HandleFunc("POST /api/enrollment/enroll", d.handleEnroll)
 
@@ -626,6 +629,7 @@ func (d Deps) handleEnrollmentEndpoint(w http.ResponseWriter, r *http.Request) {
 		"server_host": serverHost,
 		"server_url":  serverURL,
 		"grpc_port":   grpcPort,
+		"source_ip":   clientIP(r),
 	})
 }
 
@@ -676,6 +680,9 @@ type enrollReq struct {
 }
 
 func (d Deps) handleEnroll(w http.ResponseWriter, r *http.Request) {
+	if !d.allowEnrollment(w, r) {
+		return
+	}
 	var req enrollReq
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErr(w, http.StatusBadRequest, "无效请求体")
@@ -1304,8 +1311,10 @@ func (d Deps) handleRefreshWorkstationModels(w http.ResponseWriter, r *http.Requ
 		if d.Workstations.ModelsUpdatedAt(id).After(before) {
 			view := d.Workstations.Get(r.Context(), id)
 			writeJSON(w, http.StatusOK, map[string]any{
-				"models":    view.Models,
-				"providers": view.Providers,
+				"models":       view.Models,
+				"providers":    view.Providers,
+				"model_errors": view.ModelErrors,
+				"version":      view.Version,
 			})
 			return
 		}
@@ -1465,8 +1474,9 @@ func (d Deps) handleCreateJob(w http.ResponseWriter, r *http.Request, sess *auth
 		writeErr(w, http.StatusBadRequest, "无效请求体")
 		return
 	}
-	if job.NormalizeSource(in.Source) == job.SourceWebhookReviewed {
-		writeErr(w, http.StatusBadRequest, "已审核来源只允许通过 Webhook 审核流程创建")
+	switch job.NormalizeSource(in.Source) {
+	case job.SourceWebhookReviewed, job.SourceWebhookTrusted:
+		writeErr(w, http.StatusBadRequest, "该来源只允许通过 Webhook 安全策略创建")
 		return
 	}
 	if in.CreatedBy == "" || !d.scopeAll(r, sess, "job.write") {
@@ -1751,7 +1761,7 @@ func (d Deps) requireSuperAdmin(next authed) authed {
 				return
 			}
 		}
-		writeErr(w, http.StatusForbidden, "仅超级管理员可配置飞书开放平台凭证")
+		writeErr(w, http.StatusForbidden, "此操作仅限超级管理员")
 	}
 }
 

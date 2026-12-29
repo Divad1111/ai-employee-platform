@@ -63,7 +63,17 @@ func (s *Service) SyncSkills(ctx context.Context, workstationID, employeeID stri
 		}
 		packages = append(packages, pkg)
 	}
-	payload, _ := json.Marshal(map[string]any{"employee_id": employeeID, "count": len(packages)})
+	provider := ""
+	if s.Employees != nil && employeeID != "" {
+		e, err := s.Employees.Get(ctx, employeeID)
+		if err != nil {
+			return err
+		}
+		if e != nil {
+			provider = e.DefaultProvider
+		}
+	}
+	payload, _ := json.Marshal(map[string]any{"employee_id": employeeID, "count": len(packages), "provider": provider})
 	_, err := s.FullPusher.PushCommandFull(workstationID, aiev1.CommandType_COMMAND_TYPE_SYNC_SKILLS,
 		employeeID, "", string(payload), func(cmd *aiev1.Command) {
 			cmd.Structured = &aiev1.Command_SyncSkills{

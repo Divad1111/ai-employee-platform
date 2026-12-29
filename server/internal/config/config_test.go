@@ -25,6 +25,22 @@ func TestLoadDefaults(t *testing.T) {
 	}
 }
 
+func TestEnrollmentLAN(t *testing.T) {
+	t.Setenv("AIE_ENV", "development")
+	for _, raw := range []string{"192.168.4.243/24", "10.2.1.3/16", "172.16.0.1/12"} {
+		t.Setenv("AIE_ENROLLMENT_LAN", raw)
+		if cfg, err := Load(); err != nil || cfg.EnrollmentLAN.String() != raw {
+			t.Fatal(raw, err)
+		}
+	}
+	for _, raw := range []string{"0.0.0.0/0", "10.1.2.3/7", "192.168.4.0/24", "192.168.4.255/24", "203.0.113.1/24", "localhost"} {
+		t.Setenv("AIE_ENROLLMENT_LAN", raw)
+		if _, err := Load(); err == nil {
+			t.Fatalf("accepted %s", raw)
+		}
+	}
+}
+
 func TestLoadGRPCAllowedCIDRs(t *testing.T) {
 	t.Setenv("AIE_ENV", "development")
 	t.Setenv("AIE_GRPC_ALLOWED_CIDRS", "192.168.4.0/24, 10.20.0.0/16")

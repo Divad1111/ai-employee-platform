@@ -84,6 +84,33 @@ func (m *mockChatResolver) GetChat(jobID string) string {
 	return m.chats[jobID]
 }
 
+func TestAntigravityToolApprovalIsPrivate(t *testing.T) {
+	vault, _ := secret.NewMemoryVault()
+	fs := feishu.NewService(vault)
+	sender := &feishu.MemorySender{}
+	fs.Sender = sender
+	jobs := &mockJobManager{jobs: map[string]*job.Job{"JOB-1": {ID: "JOB-1", EmployeeID: "EMP-1", WorkstationID: "WS-1", Status: job.StatusRunning}}}
+	svc := inquiry.NewService(&mockCommandPusher{}, jobs, nil, fs, &mockChatResolver{chats: map[string]string{"JOB-1": "oc_group"}})
+	svc.ApproverForJob = func(context.Context, string) string { return "ou_private" }
+	svc.HandleInquiryEvent(context.Background(), "WS-1", &aiev1.Event{Type: aiev1.EventType_EVENT_TYPE_JOB_INQUIRY, JobId: "JOB-1", EmployeeId: "EMP-1", PayloadJson: `{"inquiry_id":"INQ-a","method":"antigravity.permission","allow_text":true,"options":[{"optionId":"always","name":"always"}]}`})
+	if len(sender.Sent) != 1 || sender.Sent[0].ChatID != "ou_private" || !strings.Contains(sender.Sent[0].Content, "allow-once") || strings.Contains(sender.Sent[0].Content, "always") {
+		t.Fatal(sender.Sent)
+	}
+	if _, err := svc.ResolveInquiry(context.Background(), "INQ-a", "allow-once", "", "ou_wrong", "card"); err == nil {
+		t.Fatal("foreign approval")
+	}
+	svc.HandleInquiryEvent(context.Background(), "WS-1", &aiev1.Event{Type: aiev1.EventType_EVENT_TYPE_JOB_INQUIRY, JobId: "JOB-1", EmployeeId: "EMP-1", PayloadJson: `{"inquiry_id":"INQ-b","method":"antigravity.permission"}`})
+	if len(sender.Sent) != 2 || len(jobs.transitions) != 1 {
+		t.Fatal("recovered approval card not issued correctly")
+	}
+	if _, err := svc.ResolveInquiry(context.Background(), "INQ-a", "allow-once", "", "ou_private", "card"); err == nil {
+		t.Fatal("stale card accepted")
+	}
+	if _, err := svc.ResolveInquiry(context.Background(), "INQ-b", "allow-once", "", "ou_private", "card"); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestHandleInquiryEventAndCardAction(t *testing.T) {
 	ctx := context.Background()
 	cmdPusher := &mockCommandPusher{}

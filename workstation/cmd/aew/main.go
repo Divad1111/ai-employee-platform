@@ -8,11 +8,28 @@ import (
 	"os"
 
 	"github.com/ai-employee-platform/workstation/internal/app"
+	"github.com/ai-employee-platform/workstation/internal/providers/antigravity"
 	"github.com/ai-employee-platform/workstation/internal/providers/codex"
 )
 
 // main 解析子命令并交给 app 层执行（若作为 Windows 服务启动则进入 SCM Dispatcher）。
 func main() {
+	if len(os.Args) == 4 && os.Args[1] == "internal-agy-approval" {
+		antigravity.RunApproval(os.Args[2], os.Args[3])
+		return
+	}
+	if len(os.Args) == 4 && os.Args[1] == "internal-agy-mcp" {
+		if err := antigravity.RunBridge(os.Args[2], os.Args[3]); err != nil {
+			os.Exit(1)
+		}
+		return
+	}
+	if len(os.Args) == 2 && os.Args[1] == "internal-agy-worker" {
+		if err := antigravity.RunWorker(os.Stdin); err != nil {
+			os.Exit(1)
+		}
+		return
+	}
 	if len(os.Args) == 3 && os.Args[1] == "internal-codex-relay" {
 		if err := codex.RunRelay(os.Args[2]); err != nil {
 			fmt.Fprintln(os.Stderr, err)

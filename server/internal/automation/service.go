@@ -38,15 +38,16 @@ type UserRoles func(ctx context.Context, userID string) []string
 
 // Service 自动化编排。
 type Service struct {
-	Store     Store
-	Jobs      JobCreator
-	Scheduler JobScheduler
-	Vault     secret.Store
-	Audit     Auditor
-	Feishu    FeishuNotifier
-	Notify    ChatBinder
-	Quota     *quota.Service
-	Roles     UserRoles
+	Store       Store
+	Jobs        JobCreator
+	Scheduler   JobScheduler
+	Vault       secret.Store
+	Audit       Auditor
+	Feishu      FeishuNotifier
+	Notify      ChatBinder
+	Quota       *quota.Service
+	Roles       UserRoles
+	ReviewCards *ReviewCards
 
 	ClaimReplay func(context.Context, string, time.Duration) (bool, error)
 	replayMu    sync.Mutex
@@ -542,6 +543,9 @@ func (s *Service) Fire(ctx context.Context, req FireRequest, actorID, ip string)
 	}
 	if req.Delivery != nil {
 		s.auditDelivery(ctx, run, req.Delivery, actorID, ip)
+		if run.Status == RunPendingReview && s.ReviewCards != nil {
+			s.sendReviewCard(ctx, a, run, req.Delivery)
+		}
 		if run.Status == RunPendingReview || run.Status == RunSecurityBlocked {
 			return run, nil, nil
 		}
@@ -595,8 +599,14 @@ func (s *Service) Fire(ctx context.Context, req FireRequest, actorID, ip string)
 	} else if req.TriggerSource == SourceWebhookTest {
 		jobSource = job.SourceWebhook
 	}
-	if req.reviewed != nil && req.Delivery.Check.Execution == "review" {
-		jobSource = job.SourceWebhookReviewed
+	if req.Delivery != nil {
+		jobSource = job.SourceWebhook
+		switch {
+		case req.reviewed != nil && (req.Delivery.Check.Execution == "review" || req.Delivery.Check.Execution == "trusted"):
+			jobSource = job.SourceWebhookReviewed
+		case req.Delivery.Check.Execution == "trusted" && req.Delivery.Check.Decision == "allow":
+			jobSource = job.SourceWebhookTrusted
+		}
 	}
 	if jobSource == "" && a != nil {
 		jobSource = a.TriggerType
