@@ -12,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"unicode/utf8"
+
+	"github.com/ai-employee-platform/gen/joboutput"
 )
 
 // Pending 待上传项。
@@ -70,35 +72,62 @@ func SanitizeName(name string) (string, error) {
 
 // Stage 写入本地并入队。
 func (q *Queue) Stage(jobID, name, typ string, data []byte) (Pending, error) {
-	safe, err := SanitizeName(name)
-	if err != nil {
-		return Pending{}, err
+	safe := name
+	if typ == joboutput.Type {
+		if !joboutput.ValidName(name) {
+			return Pending{}, os.ErrInvalid
+		}
+	} else {
+		var err error
+		safe, err = SanitizeName(name)
+		if err != nil {
+			return Pending{}, err
+		}
 	}
 	if typ == "" {
 		typ = "bin"
 	}
 	sum := sha256.Sum256(data)
 	sha := hex.EncodeToString(sum[:])
+	q.mu.Lock()
+	defer q.mu.Unlock()
 	path := filepath.Join(q.root, "artifacts", sha+"_"+safe)
+	if typ == joboutput.Type {
+		id := sha256.Sum256([]byte(jobID + "\x00" + safe + "\x00" + sha))
+		path = filepath.Join(q.root, "artifacts", "output-"+hex.EncodeToString(id[:]))
+	}
 	if err := os.WriteFile(path, data, 0o600); err != nil {
 		return Pending{}, err
 	}
 	p := Pending{JobID: jobID, Name: safe, Type: typ, SHA256: sha, LocalPath: path}
-	q.mu.Lock()
+	for _, item := range q.items {
+		if item == p {
+			return p, nil
+		}
+	}
 	q.items = append(q.items, p)
-	q.persistLocked()
-	q.mu.Unlock()
+	if err := q.persistLocked(); err != nil {
+		return p, err
+	}
 	return p, nil
 }
 
-// MarkUploaded 确认后标记；本地文件仍保留直至显式清理。
-func (q *Queue) MarkUploaded(sha string) {
+// Confirm just this job's file. Identical bytes may belong to another job.
+func (q *Queue) MarkUploaded(p Pending) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	for i := range q.items {
-		if q.items[i].SHA256 == sha {
-			q.items[i].Uploaded = true
+		if q.items[i] != p {
+			continue
 		}
+		if p.Type == joboutput.Type {
+			q.items = append(q.items[:i], q.items[i+1:]...)
+			if q.persistLocked() == nil {
+				_ = os.Remove(p.LocalPath)
+			}
+			return
+		}
+		q.items[i].Uploaded = true
 	}
 	q.persistLocked()
 }
@@ -116,7 +145,11 @@ func (q *Queue) PendingUploads() []Pending {
 	return out
 }
 
-func (q *Queue) persistLocked() {
+func (q *Queue) persistLocked() error {
 	b, _ := json.Marshal(q.items)
-	_ = os.WriteFile(filepath.Join(q.root, "artifacts", "queue.json"), b, 0o600)
+	path := filepath.Join(q.root, "artifacts", "queue.json")
+	if err := os.WriteFile(path+".tmp", b, 0600); err != nil {
+		return err
+	}
+	return os.Rename(path+".tmp", path)
 }

@@ -133,6 +133,45 @@
 .auto-failure { color: #b91c1c; }
 .auto-page .auto-hook-detail pre { border-radius: var(--radius-sm); padding: .8rem; background: var(--bg-main); }
 
+.auto-page .auto-webhook-editor { min-width: 0; gap: .55rem; overflow-wrap: anywhere; }
+.auto-variable-actions { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; }
+.auto-variable-actions select { flex: 1 1 9rem; min-width: 0; max-width: 22rem; font-size: .82rem; }
+.auto-webhook-editor details {
+  background: var(--auto-tint);
+  padding: .7rem .8rem;
+  border-radius: var(--radius-sm);
+}
+.auto-webhook-editor summary, .auto-delivery summary {
+  color: var(--auto-accent);
+  cursor: pointer;
+  font-weight: 600;
+  font-size: .84rem;
+}
+.auto-webhook-editor small { display: block; font-size: .78rem; line-height: 1.55; }
+.auto-webhook-editor details > :not(summary), .auto-webhook-output > strong { margin-top: .65rem; }
+.auto-webhook-editor details textarea { font-size: .8rem; background: white; }
+.auto-policy fieldset, .auto-policy-row { display: grid; min-width: 0; gap: .65rem; margin: 0; border: 0; padding: 0; }
+.auto-policy :is(select, input) { min-width: 0; max-width: 100%; }
+.auto-policy-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .6rem; }
+.auto-policy-row { background: white; padding: .65rem; border-radius: var(--radius-sm); }
+.auto-security-result { margin-top: .6rem; border-left: 3px solid var(--auto-accent); background: white; padding: .65rem; font-size: .8rem; line-height: 1.65; }
+.auto-delivery { flex: 1 0 100%; min-width: 0; padding: .35rem 0 .55rem; border-bottom: 1px solid var(--border-subtle); }
+.auto-webhook-output > strong { display: inline-block; margin-right: .7rem; font-size: .84rem; }
+.auto-page .auto-webhook-output pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 20rem;
+  overflow: auto;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  margin: .4rem 0 0;
+  padding: .7rem;
+  background: white;
+  color: var(--text-primary);
+  font-size: .82rem;
+  line-height: 1.6;
+}
+
 .auto-calendar .auto-cal-cell { justify-content: center; border-radius: .6rem; }
 .auto-calendar .auto-cal-cell.is-selected {
   background: var(--auto-accent) !important;

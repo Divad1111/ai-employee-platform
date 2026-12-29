@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"sync"
+	"time"
 )
 
 // 存储错误。
@@ -19,6 +20,7 @@ var (
 // Store 持久化接口。
 type Store interface {
 	Save(ctx context.Context, a *Automation) error
+	MarkWebhookFired(ctx context.Context, id string, at time.Time) error
 	Get(ctx context.Context, id string) (*Automation, error)
 	List(ctx context.Context, triggerType string) ([]*Automation, error)
 	Delete(ctx context.Context, id string) error
@@ -30,6 +32,7 @@ type Store interface {
 	ReplaceCalendarItems(ctx context.Context, automationID, runDate string, items []*CalendarItem) error
 
 	SaveRun(ctx context.Context, r *Run) error
+	ClaimReview(ctx context.Context, id, automationID string) (bool, error)
 	GetRun(ctx context.Context, id string) (*Run, error)
 	GetRunByIdempotency(ctx context.Context, key string) (*Run, error)
 	GetRunByJobID(ctx context.Context, jobID string) (*Run, error)
@@ -102,6 +105,15 @@ func (m *MemoryStore) Save(_ context.Context, a *Automation) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.autos[a.ID] = cloneAuto(a)
+	return nil
+}
+
+func (m *MemoryStore) MarkWebhookFired(_ context.Context, id string, at time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if a := m.autos[id]; a != nil && (a.LastFiredAt == nil || at.After(*a.LastFiredAt)) {
+		a.LastFiredAt = &at
+	}
 	return nil
 }
 
@@ -258,12 +270,16 @@ func (m *MemoryStore) ListRuns(_ context.Context, automationID string, limit int
 		if automationID != "" && r.AutomationID != automationID {
 			continue
 		}
-		out = append(out, cloneRun(r))
+		summary := *r
+		summary.Payload = nil
+		out = append(out, &summary)
 	}
-	// 按 CreatedAt 降序
+	// Keep the oldest waiting decisions visible even during a burst of deliveries.
 	for i := 0; i < len(out); i++ {
 		for j := i + 1; j < len(out); j++ {
-			if out[j].CreatedAt.After(out[i].CreatedAt) {
+			first, next := out[i].Status == RunPendingReview, out[j].Status == RunPendingReview
+			if (next && (!first || out[j].CreatedAt.Before(out[i].CreatedAt))) ||
+				(!next && !first && out[j].CreatedAt.After(out[i].CreatedAt)) {
 				out[i], out[j] = out[j], out[i]
 			}
 		}

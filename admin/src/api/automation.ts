@@ -41,6 +41,57 @@ export type AutomationRun = {
   error?: string
   created_at: string
   finished_at?: string
+  payload?: Partial<WebhookDelivery>
+}
+
+export type WebhookDelivery = {
+  check?: {
+    risk: string
+    reasons?: string[]
+    decision: string
+    execution: string
+    on_risk: string
+    filtered: number
+    validation: string
+    reviewer?: string
+  }
+  ip: string
+  time: string
+  body_json?: string
+  rendered_prompt: string
+  redacted?: boolean
+}
+
+export type WebhookField = {
+  path: string
+  type: string
+  required?: boolean
+  limit?: number
+  values?: string[]
+}
+
+export type WebhookSecurity = {
+  execution: string
+  on_risk: string
+  max_kb: number
+  max_chars: number
+  fields: WebhookField[]
+}
+
+export function previewWebhook(prompt: string, body: string, security: WebhookSecurity) {
+  return apiPost<WebhookDelivery>('/automations/webhook-preview', { prompt, body, security })
+}
+
+export function testWebhook(rule: Automation, prompt: string, body: string) {
+  return apiPost<AutomationRun>(`/automations/${rule.id}/webhook-test`, { prompt, body, updated_at: rule.updated_at })
+}
+
+export function reviewWebhook(run: AutomationRun, action: 'approve' | 'reject') {
+  return apiPost<AutomationRun>(`/automations/${run.automation_id}/runs/${run.id}/review`, { action })
+}
+
+export function getAutomationRun(id: string, runID: string) {
+  return apiGet<AutomationRun>(`/automations/${id}/runs/${runID}`)
 }
 
 export function listAutomations(type?: string) {

@@ -7,6 +7,8 @@
 技术栈：[`docs/STACK.md`](docs/STACK.md)  
 决策记录：[`docs/DECISIONS.md`](docs/DECISIONS.md)
 
+[自动化任务 Webhook 接入指南](docs/AUTOMATION_WEBHOOK.md)涵盖 Prompt 变量、渲染预览、测试投递和投递记录。
+
 ## 仓库结构
 
 ```text

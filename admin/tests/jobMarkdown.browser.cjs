@@ -49,11 +49,30 @@ const { csp } = require('./browserSecurity.cjs')
       }
       const json = body => route.fulfill({ json: body })
       if (p === '/api/auth/me') return json({ username: 'test', roles: ['SUPER_ADMIN'], permissions: [{ name: '*', scope: 'ALL' }] })
+      if (p === '/api/jobs') return json({ items: [{
+        id: 'demo', employee_id: 'agent', source: 'cron', status: 'RUNNING',
+        prompt: '请检查各版本的合并记录并整理成表格。'.repeat(12),
+      }] })
       if (p === '/api/jobs/demo') return json({ id: 'demo', employee_id: 'agent', prompt: '## 核验\n\n- **检查分支**', status: 'FAILED', result: reply })
       if (p === '/api/jobs/demo/events') return json({ items: events })
       if (p === '/api/jobs/demo/token-usage') return json({ summary: {} })
       return json({ items: [] })
     })
+    await page.goto(origin + '/jobs')
+    const row = page.getByRole('row').filter({ hasText: '定时任务' })
+    await row.getByRole('button', { name: '取消', exact: true }).waitFor()
+    for (const width of [1800, 1366, 760]) {
+      await page.setViewportSize({ width, height: 900 })
+      for (const label of ['定时任务', '时间线详情 →']) {
+        const lines = await row.getByText(label, { exact: true }).evaluate(el => {
+          const range = document.createRange()
+          range.selectNodeContents(el)
+          return new Set([...range.getClientRects()].map(rect => Math.round(rect.top))).size
+        })
+        assert.equal(lines, 1, label + ' at ' + width)
+      }
+    }
+    await page.setViewportSize({ width: 1280, height: 720 })
     await page.goto(origin + '/jobs/demo')
     assert.equal(await page.locator('.job-prompt h4').textContent(), '核验')
     assert.equal(await page.locator('.job-prompt li strong').textContent(), '检查分支')

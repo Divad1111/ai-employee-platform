@@ -212,7 +212,23 @@ func main() {
 	tokenUsageSvc := tokenusage.NewService(tokenUsageStore, jobTokenBridge{jobs: jobSvc})
 	msgSvc := message.NewService(message.NewMemoryStore(), auditor)
 
+	artRoot := getenv("AIE_ARTIFACT_DIR", "")
+	if artRoot == "" {
+		secretDir := getenv("AIE_SECRET_DIR", "/data/secrets")
+		artRoot = filepath.Join(filepath.Dir(secretDir), "artifacts")
+	}
+	_ = os.MkdirAll(artRoot, 0o750)
+	artSvc := artifact.New(artStore, artRoot)
+	artSvc.SetJobLookup(artifactJobLookup{jobs: jobSvc})
+	outputDays, err := strconv.Atoi(getenv("AIE_OUTPUT_RETENTION_DAYS", "30"))
+	if err != nil {
+		fatal("交付文件保留天数配置错误: %v", err)
+	}
+	if err := artSvc.ConfigureOutputs(getenv("AIE_OUTPUT_DIR", filepath.Join(filepath.Dir(artRoot), "ai-outputs")), cfg.PublicServerURL, outputDays, caDir, getenv("AIE_SECRET_DIR", "/data/secrets")); err != nil {
+		fatal("初始化交付目录失败: %v", err)
+	}
 	feishuSvc := feishu.NewService(vault)
+	feishuSvc.DeliveryLinks = artSvc.DeliveryLinks
 	if pgSQL != nil {
 		feishuSvc.ClaimEvent = func(ctx context.Context, key string, ttl time.Duration) (bool, error) {
 			return statepg.Claim(ctx, pgSQL, "feishu:"+feishuSvc.GetConfigPublic().AppID+":"+key, ttl)
@@ -283,6 +299,7 @@ func main() {
 	wsNodeSvc.SetCommander(workerSvc)
 	sweepCtx, sweepCancel := context.WithCancel(context.Background())
 	defer sweepCancel()
+	go artSvc.RunOutputCleanup(sweepCtx)
 	workerSvc.StartPresenceSweeper(sweepCtx, time.Second)
 	if pgSQL != nil {
 		statepg.StartReplayCleanup(sweepCtx, pgSQL)
@@ -534,14 +551,6 @@ func main() {
 		}
 	}
 	approvalSvc := approval.New(approvalStore, totpStore, vault, jobSvc, permEng, auditor, bus)
-	artRoot := getenv("AIE_ARTIFACT_DIR", "")
-	if artRoot == "" {
-		secretDir := getenv("AIE_SECRET_DIR", "/data/secrets")
-		artRoot = filepath.Join(filepath.Dir(secretDir), "artifacts")
-	}
-	_ = os.MkdirAll(artRoot, 0o750)
-	artSvc := artifact.New(artStore, artRoot)
-	artSvc.SetJobLookup(artifactJobLookup{jobs: jobSvc})
 	inputFiles := &jobinput.Store{Root: filepath.Join(artRoot, "inputs")}
 	feishuSvc.InputFiles = inputFiles
 	var infrastructureStore infrastructure.Store = infrastructure.NewMemoryStore()
@@ -797,6 +806,7 @@ func main() {
 		PermissionStore: permStore,
 		Approvals:       approvalSvc,
 		Artifacts:       artSvc,
+		OutputUploaded:  taskConversationSvc.RefreshOutputs,
 		InputFiles:      inputFiles,
 		Registry:        regSvc,
 		Metrics:         met,

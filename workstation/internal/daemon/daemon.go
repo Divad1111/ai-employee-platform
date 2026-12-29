@@ -20,6 +20,7 @@ import (
 
 	aiev1 "github.com/ai-employee-platform/gen/go/aie/v1"
 	input "github.com/ai-employee-platform/gen/jobinput"
+	"github.com/ai-employee-platform/gen/webhookpolicy"
 	"github.com/ai-employee-platform/workstation/internal/acp"
 	"github.com/ai-employee-platform/workstation/internal/artifactlocal"
 	"github.com/ai-employee-platform/workstation/internal/config"
@@ -402,8 +403,18 @@ func (d *Daemon) maintainControlPlane(ctx context.Context) {
 				Queue:    d.Artifacts,
 			}
 		}
+		retryCtx, stopRetry := context.WithCancel(ctx)
 		go func() {
-			_, _ = d.ArtUpload.Flush()
+			ticker := time.NewTicker(2 * time.Minute)
+			defer ticker.Stop()
+			for {
+				_, _ = d.ArtUpload.Flush()
+				select {
+				case <-retryCtx.Done():
+					return
+				case <-ticker.C:
+				}
+			}
 		}()
 		sess.Stats = func() heartbeat.Stats {
 			e, _, s, _ := d.Runtime.Snapshot()
@@ -426,6 +437,7 @@ func (d *Daemon) maintainControlPlane(ctx context.Context) {
 		d.Backoff.MarkConnected()
 		d.setActiveSession(sess)
 		_ = sess.Run(ctx)
+		stopRetry()
 		d.setActiveSession(nil)
 		_ = cli.Close()
 		d.Backoff.MarkDisconnected()
@@ -499,7 +511,16 @@ func (d *Daemon) handleCommand(ctx context.Context, sess *grpcclient.Session, cm
 		if startJob != nil && startJob.GetProvider() != "" {
 			provider = startJob.GetProvider()
 		}
-		if _, err := d.Runtime.EnsureEmployee(empID, empID, provider); err != nil {
+		restricted := provider == webhookpolicy.Provider || payload.Provider == webhookpolicy.Provider
+		if restricted {
+			provider = "codex"
+			payload.ResetSessionContext = true
+			payload.InputAttachments = nil
+			startJob = nil // No tools, workflows, shared skills or replayed context.
+		}
+		employee, ensureErr := d.Runtime.EnsureEmployee(empID, empID, provider)
+		if ensureErr != nil {
+			err := ensureErr
 			_ = sess.EnqueueEvent(d.newEvent(jobID, "", empID, aiev1.EventType_EVENT_TYPE_JOB_FAILED,
 				fmt.Sprintf(`{"error":%q}`, err.Error())))
 			return err
@@ -557,6 +578,12 @@ func (d *Daemon) handleCommand(ctx context.Context, sess *grpcclient.Session, cm
 		targetSessionID := "ses-" + empID
 		if payload.SessionGeneration > 0 {
 			targetSessionID += "-" + strconv.FormatInt(payload.SessionGeneration, 10)
+		}
+		if restricted {
+			targetSessionID = webhookpolicy.SessionPrefix + jobID
+		}
+		if wsID == "" {
+			payload.WorkspacePath = employee.Dir
 		}
 		rec := execution{Job: jobID, Employee: empID, Session: targetSessionID, Workspace: filepath.Clean(payload.WorkspacePath), Started: time.Now(), Timeout: payload.TimeoutSec}
 		if payload.WorkspacePath == "" {
@@ -639,6 +666,9 @@ func (d *Daemon) handleCommand(ctx context.Context, sess *grpcclient.Session, cm
 			}()
 			output := &outputBatcher{daemon: d, jobID: jobID, session: sessID, employee: empID}
 			effectivePrompt := promptWithMarkdownDefault(payload.Prompt)
+			if !restricted && d.ArtUpload != nil && payload.WorkspacePath != "" {
+				effectivePrompt += artifactlocal.OutputPrompt(jobID)
+			}
 			files, fileErr := d.ArtUpload.DownloadInputs(jobCtx, jobID, payload.WorkspacePath, payload.InputAttachments)
 			if fileErr != nil {
 				pl := jobFailurePayload(jobCtx, fileErr, map[string]string{"session_id": sessID})
@@ -674,6 +704,10 @@ func (d *Daemon) handleCommand(ctx context.Context, sess *grpcclient.Session, cm
 			}
 			localJob, reply, rerr := d.Runtime.RunJobWithEvents(jobCtx, jobID, empID, sessID,
 				effectivePrompt, output.Add, output.AddActivity)
+			if restricted {
+				_ = d.Runtime.StopSession(context.Background(), sessID)
+				_ = sess.EnqueueEvent(d.newEvent(jobID, sessID, empID, aiev1.EventType_EVENT_TYPE_SESSION_STOPPED, `{"status":"STOPPED"}`))
+			}
 			output.Flush()
 			usage := map[string]string{
 				"session_id":    sessID,
@@ -728,6 +762,10 @@ func (d *Daemon) handleCommand(ctx context.Context, sess *grpcclient.Session, cm
 				}
 				return
 			}
+			if !restricted {
+				reply = d.ArtUpload.Deliver(jobCtx, payload.WorkspacePath, jobID, reply)
+			}
+			usage["reply"] = reply
 			usage["status"] = "success"
 			usage["message"] = "Job executed successfully"
 			pl, _ := json.Marshal(usage)

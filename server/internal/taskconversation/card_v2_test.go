@@ -42,7 +42,11 @@ func TestRichTaskCardKeepsControlsAndCurrentReply(t *testing.T) {
 		t.Fatal("stop action missing")
 	}
 	c.Status = job.StatusSuccess
+	c.Deliveries = "[报告.md](https://test.example/delivery/ART-1#123.test)"
 	final := BuildCard(c, messages, steps).MustJSON()
+	if len(final) > 29000 || !strings.Contains(final, c.Deliveries) {
+		t.Fatal("missing delivery link on long reply")
+	}
 	if strings.Contains(final, "task_stop") || !strings.Contains(final, `"expanded":false`) || !strings.Contains(final, "读取文件") {
 		t.Fatal("completed card must retain collapsed history without stop action")
 	}

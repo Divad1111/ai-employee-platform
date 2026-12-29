@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"time"
 )
 
 // PostgresStore PostgreSQL 实现。
@@ -248,11 +249,19 @@ func (p *PostgresStore) GetRunByJobID(ctx context.Context, jobID string) (*Run, 
 	return r, err
 }
 
+func (p *PostgresStore) MarkWebhookFired(ctx context.Context, id string, at time.Time) error {
+	_, err := p.db.ExecContext(ctx, `UPDATE automations SET last_fired_at=GREATEST(last_fired_at,$2) WHERE id=$1`, id, at)
+	return err
+}
+
 func (p *PostgresStore) ListRuns(ctx context.Context, automationID string, limit int) ([]*Run, error) {
 	if limit <= 0 {
 		limit = 50
 	}
-	rows, err := p.db.QueryContext(ctx, `SELECT `+runCols+` FROM automation_runs WHERE automation_id=$1 ORDER BY created_at DESC LIMIT $2`, automationID, limit)
+	// Fetch snapshots only when an individual delivery is opened.
+	const summaryCols = `id, automation_id, calendar_item_id, job_id, status, trigger_source, idempotency_key, error, NULL::jsonb, created_at, finished_at`
+	rows, err := p.db.QueryContext(ctx, `SELECT `+summaryCols+` FROM automation_runs WHERE automation_id=$1
+ORDER BY CASE WHEN status=$3 THEN created_at END ASC NULLS LAST, created_at DESC LIMIT $2`, automationID, limit, RunPendingReview)
 	if err != nil {
 		return nil, err
 	}

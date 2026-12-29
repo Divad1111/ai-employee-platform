@@ -72,13 +72,14 @@ var transitions = map[string]map[string]bool{
 
 // 任务来源常量（开放字符串，便于未来持续扩展其它接入端）。
 const (
-	SourceWeb      = "web"      // 控制台手动创建
-	SourceFeishu   = "feishu"   // 飞书机器人消息
-	SourceCron     = "cron"     // 定时触发
-	SourceCalendar = "calendar" // 日历任务链
-	SourceWebhook  = "webhook"  // 入站 Webhook
-	SourceAPI      = "api"      // 开放 API
-	SourceSystem   = "system"   // 系统内置/初始化
+	SourceWeb             = "web"              // 控制台手动创建
+	SourceFeishu          = "feishu"           // 飞书机器人消息
+	SourceCron            = "cron"             // 定时触发
+	SourceCalendar        = "calendar"         // 日历任务链
+	SourceWebhook         = "webhook"          // 入站 Webhook
+	SourceWebhookReviewed = "webhook_reviewed" // 逐单审核后才按员工权限派发
+	SourceAPI             = "api"              // 开放 API
+	SourceSystem          = "system"           // 系统内置/初始化
 )
 
 // NormalizeSource 规范化任务来源。未指定或空白默认归一化为 "web"。

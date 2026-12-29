@@ -29,9 +29,10 @@ services:
     container_name: aie-init-data
     restart: "no"
     command: >
-      sh -c "mkdir -p /data/ca /data/secrets /data/artifacts /data/backups /data/backup_work && chown -R 65532:65532 /data 2>/dev/null || true; chmod 700 /data/secrets 2>/dev/null || true; chmod 750 /data/artifacts /data/backups 2>/dev/null || true"
+      sh -c "mkdir -p /outputs; chown 65532:65532 /outputs 2>/dev/null || true; chmod 750 /outputs 2>/dev/null || true; mkdir -p /data/ca /data/secrets /data/artifacts /data/backups /data/backup_work && chown -R 65532:65532 /data 2>/dev/null || true; chmod 700 /data/secrets 2>/dev/null || true; chmod 750 /data/artifacts /data/backups 2>/dev/null || true"
     volumes:
       - ${AIE_SERVER_DATA_DIR:-./data/server}:/data
+      - ${AIE_OUTPUT_HOST_DIR:-./data/ai-outputs}:/outputs
 
 
   # 数据库自动迁移：在 Postgres 就绪后自动同步最新表结构，升级镜像后零人工配置
@@ -91,6 +92,8 @@ services:
       AIE_CA_DIR: "/data/ca"
       AIE_SECRET_DIR: "/data/secrets"
       AIE_ARTIFACT_DIR: "/data/artifacts"
+      AIE_OUTPUT_DIR: "/outputs"
+      AIE_OUTPUT_RETENTION_DAYS: "${AIE_OUTPUT_RETENTION_DAYS:-30}"
 
     ports:
       - "127.0.0.1:${AIE_HTTP_PORT:-8080}:8080"
@@ -98,6 +101,7 @@ services:
     volumes:
       # 持久化 CA 根证书与私钥、机密凭据，保证镜像更新后已接入工作站 mTLS 仍长期有效
       - ${AIE_SERVER_DATA_DIR:-./data/server}:/data
+      - ${AIE_OUTPUT_HOST_DIR:-./data/ai-outputs}:/outputs
     depends_on:
       postgres:
         condition: service_healthy

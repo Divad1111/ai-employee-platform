@@ -58,7 +58,7 @@ func (p *PostgresStore) Get(ctx context.Context, id string) (*Artifact, error) {
 }
 
 func (p *PostgresStore) GetByHash(ctx context.Context, hash string) (*Artifact, error) {
-	row := p.db.QueryRowContext(ctx, `SELECT `+artCols+` FROM artifacts WHERE sha256=$1 ORDER BY created_at ASC LIMIT 1`, hash)
+	row := p.db.QueryRowContext(ctx, `SELECT `+artCols+` FROM artifacts WHERE sha256=$1 AND storage NOT LIKE 'output:%' ORDER BY created_at ASC LIMIT 1`, hash)
 	a, err := scanArtifact(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil

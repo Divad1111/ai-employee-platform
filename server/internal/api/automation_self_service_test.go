@@ -102,6 +102,12 @@ func TestEmployeeSelfServiceAndManualCron(t *testing.T) {
 		body["employee_id"] = other
 		hook := request(writer, "POST", "automations", body, 201)["item"].(map[string]any)["id"].(string)
 		request(writer, "PATCH", "automations/"+hook, map[string]string{"employee_id": own}, 403)
+		foreignHook := request(admin, "POST", "automations", body, 201)["item"].(map[string]any)["id"].(string)
+		sample := map[string]string{"prompt": "first", "body": "{}"}
+		request(writer, "POST", "automations/"+foreignHook+"/webhook-test", sample, 403)
+		request(writer, "GET", "automations/"+foreignHook+"/runs/unknown", nil, 403)
+		request(limited, "POST", "automations/webhook-preview", sample, 403)
+		request(limited, "POST", "automations/"+hook+"/webhook-test", sample, 403)
 		body["trigger_type"] = "cron"
 		id := request(writer, "POST", "automations", body, 201)["item"].(map[string]any)["id"].(string)
 		path := "automations/" + id

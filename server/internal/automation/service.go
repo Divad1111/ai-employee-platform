@@ -138,8 +138,16 @@ func (s *Service) Create(ctx context.Context, in CreateInput, actorID string) (*
 		if in.EmployeeID == "" || in.Prompt == "" {
 			return nil, nil, fmt.Errorf("%w: webhook 需要 employee_id 与 prompt", ErrInvalidInput)
 		}
+		if _, err := renderWebhookPrompt(in.Prompt, nil, nil); err != nil {
+			return nil, nil, err
+		}
 		var cfg WebhookConfig
-		_ = json.Unmarshal(cfgRaw, &cfg)
+		if json.Unmarshal(cfgRaw, &cfg) != nil {
+			return nil, nil, ErrInvalidInput
+		}
+		if err := cfg.Security.normalize(); err != nil {
+			return nil, nil, err
+		}
 		if cfg.PathToken == "" {
 			cfg.PathToken = randomToken(16)
 		}
@@ -207,6 +215,11 @@ func (s *Service) Update(ctx context.Context, id string, in UpdateInput, actorID
 		a.EmployeeID = *in.EmployeeID
 	}
 	if in.Prompt != nil {
+		if a.TriggerType == TriggerWebhook {
+			if _, err := renderWebhookPrompt(*in.Prompt, nil, nil); err != nil {
+				return nil, err
+			}
+		}
 		a.Prompt = *in.Prompt
 	}
 	if in.Timezone != nil {
@@ -229,23 +242,31 @@ func (s *Service) Update(ctx context.Context, id string, in UpdateInput, actorID
 			a.TriggerConfig = b
 		case TriggerWebhook:
 			var old, neu WebhookConfig
-			_ = json.Unmarshal(a.TriggerConfig, &old)
-			_ = json.Unmarshal(*in.TriggerConfig, &neu)
-			// 保留 path_token 与 secret refs，除非显式传入
-			if neu.PathToken == "" {
-				neu.PathToken = old.PathToken
+			if json.Unmarshal(a.TriggerConfig, &old) != nil {
+				return nil, ErrInvalidInput
 			}
-			if neu.SecretRef == "" {
-				neu.SecretRef = old.SecretRef
+			neu = old
+			var patch struct {
+				Security *WebhookSecurity `json:"security"`
 			}
-			if neu.BearerRef == "" {
-				neu.BearerRef = old.BearerRef
+			if json.Unmarshal(*in.TriggerConfig, &patch) != nil {
+				return nil, ErrInvalidInput
 			}
+			if patch.Security != nil {
+				neu.Security = WebhookSecurity{}
+			}
+			if json.Unmarshal(*in.TriggerConfig, &neu) != nil {
+				return nil, ErrInvalidInput
+			}
+			neu.PathToken, neu.SecretRef, neu.BearerRef = old.PathToken, old.SecretRef, old.BearerRef
 			if len(neu.AuthModes) == 0 {
 				neu.AuthModes = old.AuthModes
 			}
 			if neu.RateLimitPerMin <= 0 {
 				neu.RateLimitPerMin = old.RateLimitPerMin
+			}
+			if err := neu.Security.normalize(); err != nil {
+				return nil, err
 			}
 			b, _ := json.Marshal(neu)
 			a.TriggerConfig = b
@@ -258,9 +279,18 @@ func (s *Service) Update(ctx context.Context, id string, in UpdateInput, actorID
 		return nil, err
 	}
 	if s.Audit != nil {
-		s.Audit.Log(ctx, "USER", actorID, "automation.update", "success", "", map[string]string{
+		meta := map[string]string{
 			"id": a.ID, "target_type": "automation", "target_id": a.ID,
-		})
+		}
+		if a.TriggerType == TriggerWebhook && in.TriggerConfig != nil {
+			var cfg WebhookConfig
+			if json.Unmarshal(a.TriggerConfig, &cfg) == nil {
+				meta["execution"], meta["on_risk"] = cfg.Security.Execution, cfg.Security.OnRisk
+				meta["fields"] = strconv.Itoa(len(cfg.Security.Fields))
+				meta["max_kb"], meta["max_chars"] = strconv.Itoa(cfg.Security.MaxKB), strconv.Itoa(cfg.Security.MaxChars)
+			}
+		}
+		s.Audit.Log(ctx, "USER", actorID, "automation.update", "success", "", meta)
 	}
 	return a, nil
 }
@@ -456,7 +486,7 @@ func (s *Service) Fire(ctx context.Context, req FireRequest, actorID, ip string)
 	if idem == "" {
 		idem = "auto:" + idgen.Raw()
 	}
-	if existing, err := s.Store.GetRunByIdempotency(ctx, idem); err == nil && existing != nil {
+	if existing, err := s.Store.GetRunByIdempotency(ctx, idem); req.reviewed == nil && err == nil && existing != nil {
 		var j *job.Job
 		if existing.JobID != "" && s.Jobs != nil {
 			j, _ = s.Jobs.Get(ctx, existing.JobID)
@@ -465,6 +495,9 @@ func (s *Service) Fire(ctx context.Context, req FireRequest, actorID, ip string)
 	}
 
 	empID, prompt := a.EmployeeID, a.Prompt
+	if req.Delivery != nil {
+		prompt = req.Delivery.RenderedPrompt
+	}
 	calID := ""
 	if req.CalendarItem != nil {
 		empID = req.CalendarItem.EmployeeID
@@ -485,12 +518,33 @@ func (s *Service) Fire(ctx context.Context, req FireRequest, actorID, ip string)
 		IdempotencyKey: idem,
 		CreatedAt:      now,
 	}
-	if req.Payload != nil {
-		b, _ := json.Marshal(req.Payload)
+	if req.Delivery != nil {
+		if req.reviewed != nil {
+			run = req.reviewed
+		} else {
+			req.Delivery.RuleStamp = webhookStamp(a)
+			switch req.Delivery.Check.Decision {
+			case "review":
+				run.Status = RunPendingReview
+			case "block":
+				run.Status = RunSecurityBlocked
+				run.FinishedAt = &now
+			case "allow":
+			default:
+				return nil, nil, ErrInvalidInput
+			}
+		}
+		b, _ := json.Marshal(req.Delivery)
 		run.Payload = b
 	}
 	if err := s.Store.SaveRun(ctx, run); err != nil {
 		return nil, nil, err
+	}
+	if req.Delivery != nil {
+		s.auditDelivery(ctx, run, req.Delivery, actorID, ip)
+		if run.Status == RunPendingReview || run.Status == RunSecurityBlocked {
+			return run, nil, nil
+		}
 	}
 
 	notifyChat := s.resolveNotifyChat(empID, a.NotifyChatID)
@@ -538,6 +592,11 @@ func (s *Service) Fire(ctx context.Context, req FireRequest, actorID, ip string)
 	jobSource := req.TriggerSource
 	if req.TriggerSource == SourceManual {
 		jobSource = job.SourceCron
+	} else if req.TriggerSource == SourceWebhookTest {
+		jobSource = job.SourceWebhook
+	}
+	if req.reviewed != nil && req.Delivery.Check.Execution == "review" {
+		jobSource = job.SourceWebhookReviewed
 	}
 	if jobSource == "" && a != nil {
 		jobSource = a.TriggerType
@@ -578,7 +637,10 @@ func (s *Service) Fire(ctx context.Context, req FireRequest, actorID, ip string)
 	s.notifyEvent(ctx, "automation.job_created", "success", actorID, ip, notifyChat, meta, notice)
 
 	// A manual run must not consume this minute's scheduled occurrence.
-	if req.TriggerSource != SourceManual {
+	if req.TriggerSource == TriggerWebhook {
+		// Never overwrite a concurrent security edit or re-enable a disabled hook.
+		_ = s.Store.MarkWebhookFired(ctx, a.ID, time.Now().UTC())
+	} else if req.TriggerSource != SourceManual && req.TriggerSource != SourceWebhookTest {
 		t := time.Now().UTC()
 		a.LastFiredAt = &t
 		a.UpdatedAt = t
@@ -753,7 +815,9 @@ func (s *Service) HandleWebhook(ctx context.Context, pathToken string, r *http.R
 		return nil, nil, ErrForbiddenWebhook
 	}
 	var cfg WebhookConfig
-	_ = json.Unmarshal(a.TriggerConfig, &cfg)
+	if json.Unmarshal(a.TriggerConfig, &cfg) != nil {
+		return nil, nil, ErrForbiddenWebhook
+	}
 
 	ip := clientIP(r.RemoteAddr, r.Header.Get("X-Forwarded-For"))
 	if !ipAllowed(ip, cfg.IPAllowlist) {
@@ -811,9 +875,15 @@ func (s *Service) HandleWebhook(ctx context.Context, pathToken string, r *http.R
 	if replayIdentity == "" {
 		key := strings.TrimSpace(r.Header.Get("X-Idempotency-Key"))
 		if key == "" || len(key) > 256 {
+			s.auditWebhookDenied(ctx, a.ID, ip, "idempotency")
 			return nil, nil, ErrForbiddenWebhook
 		}
 		replayIdentity = "bearer:" + key
+	}
+	delivery, err := RenderWebhook(a.Prompt, body, ip, time.Now(), false, cfg.Security)
+	if err != nil {
+		s.invalidWebhook(ctx, a, "webhook", ip, TriggerWebhook, err)
+		return nil, nil, err
 	}
 	digest := sha256.Sum256([]byte(a.ID + ":" + replayIdentity))
 	idem := fmt.Sprintf("wh:%x", digest)
@@ -822,11 +892,12 @@ func (s *Service) HandleWebhook(ctx context.Context, pathToken string, r *http.R
 		return nil, nil, err
 	}
 	if !claimed {
+		s.auditWebhookDenied(ctx, a.ID, ip, "replay")
 		return nil, nil, ErrWebhookReplay
 	}
 	return s.Fire(ctx, FireRequest{
 		Automation: a, TriggerSource: "webhook", IdempotencyKey: idem,
-		Payload: map[string]string{"ip": ip},
+		Delivery: delivery,
 	}, "webhook", ip)
 }
 

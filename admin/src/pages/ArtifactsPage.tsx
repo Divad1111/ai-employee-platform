@@ -1,9 +1,10 @@
-import { useEffect, useState } from 'react'
-import { apiGet, browserHeaders } from '../api/client'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { apiDelete, apiGet, apiPost, browserHeaders } from '../api/client'
 import { IconPackage, IconRefresh } from '../components/Icons'
 import { EntityName } from '../components/EntityName'
-import { MarkdownView } from '../components/MarkdownView'
-import { PageFeatureGuide } from '../components/PageFeatureGuide'
+import { FileContent, previewLabel } from './DeliveryPage'
+import { usePerm } from '../stores/permissions'
+import { ConfirmDialog } from '../components/ConfirmDialog'
 import { formatDateTime } from '../lib/time'
 
 type Artifact = {
@@ -14,11 +15,16 @@ type Artifact = {
   size_bytes: number
   sha256: string
   created_at: string
+  workstation_id?: string
+  delivery?: boolean
+  unavailable?: boolean
+  expires_at?: string
 }
 
 type JobItem = {
   id: string
   prompt: string
+  employee_id?: string
 }
 
 function formatBytes(bytes: number) {
@@ -29,15 +35,50 @@ function formatBytes(bytes: number) {
   return `${parseFloat((bytes / Math.pow(k, i)).toFixed(2))} ${sizes[i]}`
 }
 
+function ArtifactPreview({ artifact, onClose }: { artifact: Artifact; onClose: () => void }) {
+  const dialog = useRef<HTMLDialogElement>(null)
+
+  useLayoutEffect(() => {
+    const el = dialog.current!
+    el.showModal()
+    return () => el.close()
+  }, [])
+
+  return (
+    <dialog ref={dialog} className="modal-card artifact-preview" aria-labelledby="artifact-title" onCancel={onClose}>
+      <div className="modal-header">
+        <h3 id="artifact-title" title={artifact.name}>{artifact.name}</h3>
+        <button type="button" className="btn-ghost" onClick={onClose}>关闭预览</button>
+      </div>
+      <div className="modal-body">
+        <FileContent id={artifact.id} name={artifact.name} type={artifact.type} />
+      </div>
+    </dialog>
+  )
+}
+
 export function ArtifactsPage() {
   const [items, setItems] = useState<Artifact[]>([])
-  const [jobMap, setJobMap] = useState<Record<string, string>>({})
+  const [jobMap, setJobMap] = useState<Record<string, JobItem>>({})
+  const { can } = usePerm()
+  const canManage = can('job.write')
+  const [onlyOutputs, setOnlyOutputs] = useState(false)
+  const [days, setDays] = useState(7)
+  const [selected, setSelected] = useState<string[]>([])
+  const [removing, setRemoving] = useState<Artifact[]>([])
+  const [busy, setBusy] = useState(false)
+  const [message, setMessage] = useState('')
+  const outputs = items.filter(a => a.delivery && !a.unavailable)
+  const visible = onlyOutputs ? items.filter(a => a.delivery) : items
   const [err, setErr] = useState('')
   const [loading, setLoading] = useState(false)
-  const [preview, setPreview] = useState<{ name: string; text: string } | null>(null)
+  const [preview, setPreview] = useState<Artifact | null>(null)
 
   const reload = () => {
     setLoading(true)
+    setSelected([])
+    setErr('')
+    setMessage('')
     Promise.all([
       apiGet<{ items: Artifact[] }>('/artifacts').catch((e: Error) => {
         setErr(e.message)
@@ -47,7 +88,7 @@ export function ArtifactsPage() {
     ])
       .then(([artData, jobsData]) => {
         setItems(artData.items ?? [])
-        setJobMap(Object.fromEntries((jobsData.items ?? []).map((j) => [j.id, j.prompt])))
+        setJobMap(Object.fromEntries((jobsData.items ?? []).map((j) => [j.id, j])))
       })
       .finally(() => setLoading(false))
   }
@@ -56,26 +97,36 @@ export function ArtifactsPage() {
     reload()
   }, [])
 
-  const isText = (a: Artifact) => {
-    const name = a.name.toLowerCase()
-    const typ = (a.type || '').toLowerCase()
-    return typ === 'md' || typ === 'markdown' || typ === 'txt' || typ === 'log' || typ === 'result' || typ === 'report'
-      || name.endsWith('.md') || name.endsWith('.markdown') || name.endsWith('.txt')
-  }
-
-  const loadText = async (id: string) => {
-    const res = await fetch(`/api/artifacts/${id}/download`, {
-      headers: browserHeaders(),
-    })
-    if (!res.ok) throw new Error(`读取失败 (状态码: ${res.status})`)
-    return res.text()
-  }
-
-  const openPreview = (a: Artifact) => {
+  const openLink = async (a: Artifact) => {
     setErr('')
-    void loadText(a.id)
-      .then((text) => setPreview({ name: a.name, text }))
-      .catch((e: Error) => setErr(e.message))
+    setMessage('')
+    // 在点击时打开标签页，避免等待分享接口后被浏览器拦截。
+    const tab = window.open('about:blank', '_blank')
+    if (!tab) {
+      setErr('浏览器已拦截新标签页，请允许弹出窗口后重试')
+      return
+    }
+    tab.opener = null
+    try {
+      const data = await apiPost<{ url: string; expires_at: string }>(`/artifacts/${a.id}/share?days=${days}`)
+      if (tab.closed) return
+      tab.location.replace(data.url)
+      setMessage(`${a.name} 的链接已打开，${formatDateTime(data.expires_at)} 到期`)
+    } catch (e) {
+      tab.close()
+      setErr((e as Error).message)
+    }
+  }
+
+  const removeFiles = async () => {
+    setBusy(true)
+    const results = await Promise.allSettled(removing.map(a => apiDelete(`/artifacts/${a.id}`)))
+    setBusy(false)
+    setRemoving([])
+    reload()
+    const failed = results.filter(r => r.status === 'rejected')
+    if (failed.length) setErr(`${failed.length} 个文件删除失败，请检查操作权限或文件状态`)
+    else setMessage(`已删除 ${results.length} 个交付文件，原链接已失效`)
   }
 
   const download = (id: string, name: string) => {
@@ -100,7 +151,7 @@ export function ArtifactsPage() {
       <header className="page-header">
         <div>
           <h1>任务制品产物中心 (Artifacts)</h1>
-          <p>任务执行产出的代码包、日志报表与生成物 · 文本默认按 Markdown 展示</p>
+          <p>交付文件独立保存，不随系统备份。归档制品仍参与备份。</p>
         </div>
         <button type="button" className="btn-ghost" onClick={() => reload()} disabled={loading}>
           <IconRefresh size={15} />
@@ -108,41 +159,26 @@ export function ArtifactsPage() {
         </button>
       </header>
 
-      <PageFeatureGuide
-        title="任务制品产物保全与版本防篡改指引"
-        summary="集中归档 AI Agent 在任务执行过程中导出的二进制构建包、Diff 补丁文件、架构设计图及全流程输出报告。"
-        steps={[
-          {
-            step: '1',
-            title: 'SHA-256 指纹校验与去重',
-            desc: '所有上传制品自动计算哈希指纹，防止重复冗余落盘并确保证据链不可篡改。',
-            tag: '完整性存证',
-          },
-          {
-            step: '2',
-            title: '任务全链路追溯绑定',
-            desc: '每个制品强制关联派生它的 Job ID，可一键跳转回溯当时的上下文 Prompt 与执行输出。',
-            tag: '来源追溯',
-          },
-          {
-            step: '3',
-            title: '安全流式直接下载',
-            desc: '内置 JWT Bearer 鉴权保护，管理员可随时一键下载产物包到本地进行回归测试与部署。',
-            tag: '交付归档',
-          },
-        ]}
-      />
-
-      {err ? <div className="error">{err}</div> : null}
-
       <div className="panel">
         <div className="panel-header">
           <div>
             <h2>产物制品清单</h2>
-            <p>共归档 {items.length} 份任务输出产物</p>
+            <p>当前列表共 {items.length} 项 · 有效交付文件 {outputs.length} 份 · 占用 {formatBytes(outputs.reduce((total, a) => total + a.size_bytes, 0))}</p>
+          </div>
+          <div className="delivery-actions">
+            <label><input type="checkbox" checked={onlyOutputs} onChange={e => setOnlyOutputs(e.target.checked)} /> 只看交付文件</label>
+            {canManage && <>
+              <label>链接有效期 <select value={days} onChange={e => setDays(Number(e.target.value))}>
+                {[1, 7, 30, 90].map(d => <option key={d} value={d}>{d} 天</option>)}
+              </select></label>
+              <button className="btn-ghost remove-output" disabled={!selected.length} onClick={() => setRemoving(outputs.filter(a => selected.includes(a.id)))}>批量删除 ({selected.length})</button>
+            </>}
           </div>
         </div>
 
+        {canManage && <p className="delivery-meta">持有链接的人可免登录查看该文件。链接最晚在文件到期时失效。</p>}
+        {err && <div className="error" role="alert">{err}</div>}
+        {message && <p role="status">{message}</p>}
         <div className="table-wrapper">
           <table className="table">
             <thead>
@@ -156,10 +192,12 @@ export function ArtifactsPage() {
               </tr>
             </thead>
             <tbody>
-              {items.map((a) => (
+              {visible.map((a) => (
                 <tr key={a.id}>
                   <td>
+                    {canManage && a.delivery && !a.unavailable && <input type="checkbox" aria-label={'选择 ' + a.name} checked={selected.includes(a.id)} onChange={e => setSelected(e.target.checked ? [...selected, a.id] : selected.filter(id => id !== a.id))} />}
                     <EntityName
+                      sub={a.delivery ? (a.unavailable ? '交付文件 · 已失效' : a.expires_at ? '交付 · ' + formatDateTime(a.expires_at) + ' 到期' : '交付 · 永久保存') : '归档制品'}
                       name={a.name}
                       id={a.id}
                       icon={<IconPackage size={16} style={{ color: 'var(--brand-600)' }} />}
@@ -167,7 +205,8 @@ export function ArtifactsPage() {
                   </td>
                   <td style={{ maxWidth: '240px' }}>
                     <EntityName
-                      name={jobMap[a.job_id] || `任务 #${a.job_id.slice(0, 8)}`}
+                      sub={[jobMap[a.job_id]?.employee_id, a.workstation_id].filter(Boolean).join(' · ')}
+                      name={jobMap[a.job_id]?.prompt || `任务 #${a.job_id.slice(0, 8)}`}
                       id={a.job_id}
                       to={`/jobs/${a.job_id}`}
                     />
@@ -182,22 +221,22 @@ export function ArtifactsPage() {
                     {a.created_at ? formatDateTime(a.created_at) : '—'}
                   </td>
                   <td>
-                    <div style={{ display: 'flex', gap: '0.35rem', flexWrap: 'wrap' }}>
-                    {isText(a) ? (
-                      <button type="button" className="btn-ghost btn-sm" onClick={() => openPreview(a)}>
-                        查看 Markdown
-                      </button>
-                    ) : null}
-                    <button type="button" className="btn-ghost btn-sm" onClick={() => download(a.id, a.name)}>
-                      下载制品文件
-                    </button>
-                    </div>
+                    {a.unavailable ? '文件已失效' : <div className="delivery-actions">
+                      {previewLabel(a.name, a.type) && <button type="button" className="btn-ghost btn-sm" onClick={() => setPreview(a)}>
+                        {previewLabel(a.name, a.type)}
+                      </button>}
+                      <button type="button" className="btn-ghost btn-sm" onClick={() => download(a.id, a.name)}>下载制品文件</button>
+                      {canManage && a.delivery && <>
+                        <button type="button" className="btn-ghost btn-sm" onClick={() => void openLink(a)}>打开链接</button>
+                        <button className="btn-ghost btn-sm remove-output" onClick={() => setRemoving([a])}>删除</button>
+                      </>}
+                    </div>}
                   </td>
                 </tr>
               ))}
-              {items.length === 0 ? (
+              {visible.length === 0 ? (
                 <tr>
-                  <td colSpan={6} className="empty-tip">暂无归档制品产物</td>
+                  <td colSpan={6} className="empty-tip">暂无匹配的制品</td>
                 </tr>
               ) : null}
             </tbody>
@@ -205,20 +244,10 @@ export function ArtifactsPage() {
         </div>
       </div>
 
-      {preview ? (
-        <div className="panel">
-          <div className="panel-header">
-            <div>
-              <h2>文本预览</h2>
-              <p>{preview.name} · 默认按 Markdown 渲染</p>
-            </div>
-            <button type="button" className="btn-ghost" onClick={() => setPreview(null)}>
-              关闭预览
-            </button>
-          </div>
-          <MarkdownView text={preview.text} />
-        </div>
-      ) : null}
+      <ConfirmDialog open={!!removing.length} title="删除交付文件" targetLabel={removing.length === 1 ? removing[0].name : `已选 ${removing.length} 个文件`}
+        description="服务器文件将被永久删除，所有分享链接立即失效。任务记录和工作站原文件保留。"
+        confirmText="永久删除" busy={busy} onCancel={() => !busy && setRemoving([])} onConfirm={() => void removeFiles()} />
+      {preview && <ArtifactPreview artifact={preview} onClose={() => setPreview(null)} />}
     </section>
   )
 }

@@ -23,16 +23,19 @@ var (
 
 // Artifact 元数据。
 type Artifact struct {
-	ID            string    `json:"id"`
-	JobID         string    `json:"job_id"`
-	Name          string    `json:"name"`
-	Type          string    `json:"type"`
-	SizeBytes     int64     `json:"size_bytes"`
-	SHA256        string    `json:"sha256"`
-	Storage       string    `json:"storage"`
-	UploadedBy    string    `json:"uploaded_by,omitempty"`    // admin:<user> | workstation
-	WorkstationID string    `json:"workstation_id,omitempty"` // 工作站上传时必填
-	CreatedAt     time.Time `json:"created_at"`
+	ID            string     `json:"id"`
+	JobID         string     `json:"job_id"`
+	Name          string     `json:"name"`
+	Type          string     `json:"type"`
+	SizeBytes     int64      `json:"size_bytes"`
+	SHA256        string     `json:"sha256"`
+	Storage       string     `json:"storage"`
+	UploadedBy    string     `json:"uploaded_by,omitempty"`    // admin:<user> | workstation
+	WorkstationID string     `json:"workstation_id,omitempty"` // 工作站上传时必填
+	Delivery      bool       `json:"delivery,omitempty"`
+	Unavailable   bool       `json:"unavailable,omitempty"`
+	ExpiresAt     *time.Time `json:"expires_at,omitempty"`
+	CreatedAt     time.Time  `json:"created_at"`
 }
 
 // Store 元数据。
@@ -65,14 +68,16 @@ type PutInput struct {
 	MaxBytes      int64  // 0 = DefaultMaxBytes
 	UploadedBy    string // admin:uid / workstation
 	WorkstationID string // 工作站上传时必填，须与 Job.WorkstationID 一致
-	RequireWSBind bool   // true：强制 Job 已分配给该工作站
+	Delivery      bool
+	RequireWSBind bool // true：强制 Job 已分配给该工作站
 }
 
 // Service 产物服务。
 type Service struct {
-	store Store
-	root  string
-	jobs  JobLookup
+	store   Store
+	root    string
+	jobs    JobLookup
+	outputs *outputStore
 }
 
 // New 创建；jobs 可为 nil（仅测试内存路径，生产必须注入）。
@@ -98,7 +103,11 @@ func (s *Service) PutSecure(ctx context.Context, in PutInput) (*Artifact, bool, 
 	if in.JobID == "" {
 		return nil, false, ErrJobRequired
 	}
-	name, err := SanitizeName(in.Name)
+	validate := SanitizeName
+	if in.Delivery {
+		validate = DeliveryName
+	}
+	name, err := validate(in.Name)
 	if err != nil {
 		return nil, false, err
 	}
@@ -140,6 +149,12 @@ func (s *Service) PutSecure(ctx context.Context, in PutInput) (*Artifact, bool, 
 	sumArr := sha256.Sum256(data)
 	sum := hex.EncodeToString(sumArr[:])
 
+	if in.Delivery {
+		if !in.RequireWSBind || s.outputs == nil {
+			return nil, false, ErrJobForbidden
+		}
+		return s.putOutput(ctx, in, name, data, sum)
+	}
 	if existing, _ := s.store.GetByHash(ctx, sum); existing != nil {
 		a := &Artifact{
 			ID: idgen.New("ART"), JobID: in.JobID, Name: name, Type: typ,
@@ -186,6 +201,14 @@ func (s *Service) Open(ctx context.Context, id string) (io.ReadCloser, *Artifact
 	a, err := s.store.Get(ctx, id)
 	if err != nil || a == nil {
 		return nil, nil, ErrNotFound
+	}
+	if a.IsDelivery() {
+		s.Describe(a)
+		if a.Unavailable {
+			return nil, nil, ErrNotFound
+		}
+		f, err := os.Open(s.outputPath(a))
+		return f, a, err
 	}
 	storage := a.Storage
 	if strings.HasPrefix(storage, "local:") {
@@ -245,7 +268,7 @@ func (m *MemoryStore) Save(_ context.Context, a *Artifact) error {
 	defer m.mu.Unlock()
 	cp := *a
 	m.byID[a.ID] = &cp
-	if _, ok := m.byHash[a.SHA256]; !ok {
+	if _, ok := m.byHash[a.SHA256]; !ok && !a.IsDelivery() {
 		m.byHash[a.SHA256] = &cp
 	}
 	return nil

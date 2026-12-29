@@ -147,6 +147,7 @@ type EmployeeChecker interface {
 
 // Service 飞书统一集成服务
 type Service struct {
+	DeliveryLinks  func(context.Context, string) string
 	mu             sync.RWMutex
 	cfg            Config
 	vault          secret.Store

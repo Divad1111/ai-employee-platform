@@ -224,6 +224,110 @@ func (d Deps) handleListAutomationRuns(w http.ResponseWriter, r *http.Request, s
 	writeJSON(w, http.StatusOK, map[string]any{"items": runs})
 }
 
+func (d Deps) handleGetAutomationRun(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	if d.Automation == nil {
+		writeErr(w, http.StatusServiceUnavailable, "automation 未启用")
+		return
+	}
+	id := r.PathValue("id")
+	if !d.allowAutomation(w, r, sess, id, "automation.read") {
+		return
+	}
+	run, err := d.Automation.Store.GetRun(r.Context(), r.PathValue("runID"))
+	if err != nil || run.AutomationID != id {
+		writeErr(w, http.StatusNotFound, "投递记录不存在")
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, run)
+}
+
+// Keep the JSON sample as text to preserve integer IDs through the browser.
+type webhookSample struct {
+	Security  automation.WebhookSecurity `json:"security"`
+	UpdatedAt string                     `json:"updated_at"`
+	Prompt    string                     `json:"prompt"`
+	Body      string                     `json:"body"`
+}
+
+func readWebhookSample(w http.ResponseWriter, r *http.Request) (*webhookSample, bool) {
+	var sample webhookSample
+	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 4<<20))
+	if err != nil || json.Unmarshal(data, &sample) != nil {
+		writeErr(w, http.StatusBadRequest, "无效的预览或测试请求")
+		return nil, false
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	return &sample, true
+}
+
+func (d Deps) handleWebhookPreview(w http.ResponseWriter, r *http.Request, _ *auth.Session) {
+	sample, ok := readWebhookSample(w, r)
+	if !ok {
+		return
+	}
+	delivery, err := automation.RenderWebhook(sample.Prompt, []byte(sample.Body), clientIP(r), time.Now(), true, sample.Security)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, delivery)
+}
+
+func (d Deps) handleWebhookTest(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	if d.Automation == nil {
+		writeErr(w, http.StatusServiceUnavailable, "automation 未启用")
+		return
+	}
+	a, err := d.Automation.Get(r.Context(), r.PathValue("id"))
+	if err != nil || a.TriggerType != automation.TriggerWebhook {
+		writeErr(w, http.StatusNotFound, "Webhook 不存在")
+		return
+	}
+	if !d.scopeAll(r, sess, "automation.write") && a.CreatedBy != sess.UserID {
+		writeErr(w, http.StatusForbidden, "无权测试该 Webhook")
+		return
+	}
+	if d.denyUnlessEmployee(w, r, sess, "automation.write", a.EmployeeID) {
+		return
+	}
+	if runID := r.PathValue("runID"); runID != "" {
+		var decision struct {
+			Action string `json:"action"`
+		}
+		if json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024)).Decode(&decision) != nil || (decision.Action != "approve" && decision.Action != "reject") {
+			writeErr(w, http.StatusBadRequest, "审核操作无效")
+			return
+		}
+		run, err := d.Automation.ReviewWebhook(r.Context(), a, runID, decision.Action == "approve", sess.UserID, clientIP(r))
+		if err != nil {
+			writeErr(w, http.StatusConflict, err.Error())
+			return
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		writeJSON(w, http.StatusOK, run)
+		return
+	}
+	sample, ok := readWebhookSample(w, r)
+	if !ok {
+		return
+	}
+	if a.Prompt != sample.Prompt || (sample.UpdatedAt != "" && a.UpdatedAt.Format(time.RFC3339Nano) != sample.UpdatedAt) {
+		writeErr(w, http.StatusConflict, "规则已变更，请刷新并重新预览")
+		return
+	}
+	run, err := d.Automation.TestWebhook(r.Context(), a, []byte(sample.Body), sess.UserID, clientIP(r))
+	if errors.Is(err, automation.ErrRateLimited) {
+		writeErr(w, http.StatusTooManyRequests, "已达 Webhook 每分钟限流，请稍后重试")
+		return
+	}
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusAccepted, run)
+}
+
 func (d Deps) handleRotateAutomationSecrets(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
 	if d.Automation == nil {
 		writeErr(w, http.StatusServiceUnavailable, "automation 未启用")
@@ -289,7 +393,7 @@ func (d Deps) handleAutomationWebhook(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusServiceUnavailable, "automation 未启用")
 		return
 	}
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, automation.MaxWebhookBody))
 	if err != nil {
 		writeErr(w, http.StatusRequestEntityTooLarge, "请求体超过限制或读取失败")
 		return
@@ -313,7 +417,14 @@ func (d Deps) handleAutomationWebhook(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	out := map[string]any{"run": run}
+	if run.Status == automation.RunSecurityBlocked {
+		writeErr(w, http.StatusUnprocessableEntity, "投递已被安全策略拦截")
+		return
+	}
+	// Never disclose the rule's rendered prompt to an external sender.
+	summary := *run
+	summary.Payload, _ = json.Marshal(map[string]string{"ip": clientIP(r)})
+	out := map[string]any{"run": summary}
 	if j != nil {
 		out["job_id"] = j.ID
 	}

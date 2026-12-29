@@ -79,6 +79,7 @@ type Deps struct {
 	PermissionStore permission.Store
 	Approvals       *approval.Service
 	Artifacts       *artifact.Service
+	OutputUploaded  func(context.Context, string)
 	Registry        *registry.Service
 	Metrics         *metrics.Registry
 	WorkflowMCP     *workflowmcp.Service
@@ -311,6 +312,10 @@ func NewRouter(d Deps) http.Handler {
 	mux.HandleFunc("GET /api/automations/{id}/calendar-items", d.requirePerm("automation.read", d.handleListCalendarItems))
 	mux.HandleFunc("PUT /api/automations/{id}/calendar-items", d.requirePerm("automation.write", d.handlePutCalendarItems))
 	mux.HandleFunc("GET /api/automations/{id}/runs", d.requirePerm("automation.read", d.handleListAutomationRuns))
+	mux.HandleFunc("GET /api/automations/{id}/runs/{runID}", d.requirePerm("automation.read", d.handleGetAutomationRun))
+	mux.HandleFunc("POST /api/automations/webhook-preview", d.requirePerm("automation.write", d.handleWebhookPreview))
+	mux.HandleFunc("POST /api/automations/{id}/webhook-test", d.requirePerm("automation.write", d.handleWebhookTest))
+	mux.HandleFunc("POST /api/automations/{id}/runs/{runID}/review", d.requirePerm("automation.write", d.handleWebhookTest))
 	mux.HandleFunc("POST /api/automations/{id}/run", d.requirePerm("automation.write", d.handleRunAutomation))
 	mux.HandleFunc("POST /api/automations/{id}/rotate-secrets", d.requirePermStepUp("automation.write", d.handleRotateAutomationSecrets))
 	mux.HandleFunc("POST /api/automations/tick", d.requirePerm("automation.write", d.onlyAll("automation.write", d.handleAutomationTick)))
@@ -337,6 +342,9 @@ func NewRouter(d Deps) http.Handler {
 	mux.HandleFunc("GET /api/artifacts/{id}/download", d.requirePerm("job.read", d.handleDownloadArtifact))
 	// 工作站出站上传（证书+签名+Job 绑定），禁止匿名
 	mux.HandleFunc("POST /api/integrations/workstation/artifacts", d.handleWorkstationUploadArtifact)
+	mux.HandleFunc("GET /api/deliveries/{id}", d.handleSharedOutput)
+	mux.HandleFunc("POST /api/artifacts/{id}/share", d.requirePerm("job.write", d.handleOutputAction))
+	mux.HandleFunc("DELETE /api/artifacts/{id}", d.requirePerm("job.write", d.handleOutputAction))
 	mux.HandleFunc("GET /api/providers", d.requirePerm("system.read", d.handleListProviders))
 	mux.HandleFunc("PUT /api/providers/{id}", d.requirePerm("system.write", d.onlyAll("system.write", d.handlePutProvider)))
 	mux.HandleFunc("POST /api/providers/versions", d.requirePerm("system.write", d.onlyAll("system.write", d.handleAddProviderVersion)))
@@ -1455,6 +1463,10 @@ func (d Deps) handleCreateJob(w http.ResponseWriter, r *http.Request, sess *auth
 	var in job.CreateInput
 	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 		writeErr(w, http.StatusBadRequest, "无效请求体")
+		return
+	}
+	if job.NormalizeSource(in.Source) == job.SourceWebhookReviewed {
+		writeErr(w, http.StatusBadRequest, "已审核来源只允许通过 Webhook 审核流程创建")
 		return
 	}
 	if in.CreatedBy == "" || !d.scopeAll(r, sess, "job.write") {

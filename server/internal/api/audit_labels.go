@@ -94,6 +94,7 @@ func actionLabelCN(action string) string {
 		"automation.calendar_replace": "更新自动化日历",
 		"automation.rotate_secrets":   "轮换自动化机密",
 		"automation.webhook_denied":   "拒绝自动化回调",
+		"automation.webhook_security": "Webhook 安全检查与审核",
 		"permission.decide":           "权限判定",
 		"permission.profile.upsert":   "保存权限配置",
 		"permission.rule.upsert":      "保存权限规则",

@@ -9,11 +9,15 @@ import (
 	"encoding/pem"
 	"errors"
 	"io"
+	"mime"
 	"net/http"
+	"net/url"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
+	"github.com/ai-employee-platform/gen/joboutput"
 	"github.com/ai-employee-platform/server/internal/artifact"
 	"github.com/ai-employee-platform/server/internal/auth"
 	"github.com/ai-employee-platform/server/internal/registry"
@@ -44,6 +48,9 @@ func (d Deps) handleListArtifacts(w http.ResponseWriter, r *http.Request, sess *
 			}
 		}
 		list = out
+	}
+	for _, a := range list {
+		d.Artifacts.Describe(a)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": list})
 }
@@ -147,13 +154,23 @@ func (d Deps) handleWorkstationUploadArtifact(w http.ResponseWriter, r *http.Req
 		writeErr(w, http.StatusRequestEntityTooLarge, artifact.ErrTooLarge.Error())
 		return
 	}
-	safeName, err := artifact.SanitizeName(name)
+	delivery := typ == joboutput.Type
+	validate := artifact.SanitizeName
+	if delivery {
+		validate = artifact.DeliveryName
+	}
+	safeName, err := validate(name)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	sum := sha256Hex(data)
-	payload := artifact.CanonicalSignPayload(wsID, ts, jobID, safeName, sum, int64(len(data)))
+	signedName := safeName
+	if delivery {
+		signedName = joboutput.SignedName(safeName)
+		typ = "bin"
+	}
+	payload := artifact.CanonicalSignPayload(wsID, ts, jobID, signedName, sum, int64(len(data)))
 	if err := artifact.VerifyECDSASignatureASN1(pub, payload, sig); err != nil {
 		writeErr(w, http.StatusUnauthorized, err.Error())
 		return
@@ -161,11 +178,14 @@ func (d Deps) handleWorkstationUploadArtifact(w http.ResponseWriter, r *http.Req
 
 	a, dedup, err := d.Artifacts.PutSecure(r.Context(), artifact.PutInput{
 		JobID: jobID, Name: safeName, Type: typ, Body: bytes.NewReader(data),
-		RequireWSBind: true, WorkstationID: wsID, UploadedBy: "workstation",
+		Delivery: delivery, RequireWSBind: true, WorkstationID: wsID, UploadedBy: "workstation",
 	})
 	if err != nil {
 		writeArtifactPutErr(w, err)
 		return
+	}
+	if delivery && d.OutputUploaded != nil && !dedup {
+		d.OutputUploaded(r.Context(), jobID)
 	}
 	if d.Audit != nil {
 		d.Audit.Log(r.Context(), "WORKSTATION", wsID, "artifact.upload", "success", clientIP(r), map[string]string{
@@ -188,9 +208,72 @@ func (d Deps) handleDownloadArtifact(w http.ResponseWriter, r *http.Request, ses
 	}
 	defer rc.Close()
 	w.Header().Set("Content-Type", "application/octet-stream")
-	w.Header().Set("Content-Disposition", "attachment; filename="+a.Name)
+	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": a.Name}))
 	w.Header().Set("X-SHA256", a.SHA256)
 	_, _ = io.Copy(w, rc)
+}
+
+func (d Deps) handleOutputAction(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	if d.Artifacts == nil {
+		writeErr(w, 404, "交付服务未启用")
+		return
+	}
+	a, err := d.Artifacts.Get(r.Context(), r.PathValue("id"))
+	if err != nil || !a.IsDelivery() || !d.artifactVisible(r, sess, a, "job.write") {
+		writeErr(w, 404, "交付文件不存在")
+		return
+	}
+	action := "artifact.share"
+	if r.Method == http.MethodDelete {
+		if err := d.Artifacts.RemoveOutput(a); err != nil {
+			writeErr(w, 409, "文件已失效或无法删除")
+			return
+		}
+		action = "artifact.delete"
+		w.WriteHeader(http.StatusNoContent)
+	} else {
+		days, err := strconv.Atoi(r.URL.Query().Get("days"))
+		if err != nil || days < 1 || days > 90 {
+			writeErr(w, 400, "链接有效期应为 1 至 90 天")
+			return
+		}
+		link, exp := d.Artifacts.Share(a, days)
+		if link == "" {
+			writeErr(w, 409, "文件已失效或未配置服务器访问地址")
+			return
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		writeJSON(w, 200, map[string]any{"url": link, "expires_at": time.Unix(exp, 0).UTC()})
+	}
+	if d.Audit != nil {
+		d.Audit.Log(r.Context(), "USER", sess.UserID, action, "success", clientIP(r), map[string]string{"artifact_id": a.ID, "job_id": a.JobID})
+	}
+}
+
+func (d Deps) handleSharedOutput(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "private, no-store")
+	token := r.Header.Get("X-AIE-Share")
+	if d.Artifacts == nil || token == "" {
+		writeErr(w, 404, "文件或链接已失效")
+		return
+	}
+	id := r.PathValue("id")
+	a, err := d.Artifacts.Get(r.Context(), id)
+	if err != nil || !d.Artifacts.ValidShare(a, token) {
+		writeErr(w, 404, "文件或链接已失效")
+		return
+	}
+	f, _, err := d.Artifacts.Open(r.Context(), id)
+	if err != nil {
+		writeErr(w, 404, "文件或链接已失效")
+		return
+	}
+	defer f.Close()
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": a.Name}))
+	w.Header().Set("X-File-Name", url.PathEscape(a.Name))
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	_, _ = io.Copy(w, f)
 }
 
 func (d Deps) handleListProviders(w http.ResponseWriter, r *http.Request, _ *auth.Session) {

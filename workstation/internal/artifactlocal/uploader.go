@@ -20,6 +20,8 @@ import (
 	"strings"
 	"time"
 
+	"context"
+	"github.com/ai-employee-platform/gen/joboutput"
 	"github.com/ai-employee-platform/workstation/internal/identity"
 )
 
@@ -47,23 +49,27 @@ func (u *Uploader) Flush() (uploaded int, err error) {
 	pending := u.Queue.PendingUploads()
 	var last error
 	for _, p := range pending {
-		if e := u.uploadOne(cli, key, p); e != nil {
+		if e := u.uploadOne(context.Background(), cli, key, p); e != nil {
 			last = e
 			continue
 		}
-		u.Queue.MarkUploaded(p.SHA256)
+		u.Queue.MarkUploaded(p)
 		uploaded++
 	}
 	return uploaded, last
 }
 
-func (u *Uploader) uploadOne(cli *http.Client, key *ecdsa.PrivateKey, p Pending) error {
+func (u *Uploader) uploadOne(ctx context.Context, cli *http.Client, key *ecdsa.PrivateKey, p Pending) error {
 	data, err := os.ReadFile(p.LocalPath)
 	if err != nil {
 		return err
 	}
 	ts := time.Now().UTC().Format(time.RFC3339)
-	payload := canonical(u.Bundle.WorkstationID, ts, p.JobID, p.Name, p.SHA256, int64(len(data)))
+	signedName := p.Name
+	if p.Type == joboutput.Type {
+		signedName = joboutput.SignedName(p.Name)
+	}
+	payload := canonical(u.Bundle.WorkstationID, ts, p.JobID, signedName, p.SHA256, int64(len(data)))
 	sigHex, err := signASN1(key, payload)
 	if err != nil {
 		return err
@@ -84,7 +90,7 @@ func (u *Uploader) uploadOne(cli *http.Client, key *ecdsa.PrivateKey, p Pending)
 	_ = w.Close()
 
 	url := strings.TrimRight(u.HTTPBase, "/") + "/api/integrations/workstation/artifacts"
-	req, err := http.NewRequest(http.MethodPost, url, &buf)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, &buf)
 	if err != nil {
 		return err
 	}
@@ -95,7 +101,9 @@ func (u *Uploader) uploadOne(cli *http.Client, key *ecdsa.PrivateKey, p Pending)
 	// 单行 PEM，换行转义为 \n
 	req.Header.Set("X-AIE-Client-Cert", strings.ReplaceAll(string(u.Bundle.CertPEM), "\n", `\n`))
 
-	res, err := cli.Do(req)
+	client := *cli
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	res, err := client.Do(req)
 	if err != nil {
 		return err
 	}
@@ -109,7 +117,9 @@ func (u *Uploader) uploadOne(cli *http.Client, key *ecdsa.PrivateKey, p Pending)
 			ID string `json:"id"`
 		} `json:"artifact"`
 	}
-	_ = json.Unmarshal(body, &out)
+	if json.Unmarshal(body, &out) != nil || out.Artifact.ID == "" {
+		return fmt.Errorf("服务器未确认制品 ID")
+	}
 	return nil
 }
 
@@ -153,12 +163,15 @@ func parseECKey(pemBytes []byte) (*ecdsa.PrivateKey, error) {
 
 // StageAndTryUpload 先 Stage，再尽力上传一次。
 func (u *Uploader) StageAndTryUpload(jobID, name, typ string, data []byte) (Pending, error) {
+	return u.stageAndUpload(context.Background(), jobID, name, typ, data)
+}
+func (u *Uploader) stageAndUpload(ctx context.Context, jobID, name, typ string, data []byte) (Pending, error) {
 	p, err := u.Queue.Stage(jobID, name, typ, data)
 	if err != nil {
 		return p, err
 	}
 	if u.HTTPBase == "" || u.Bundle == nil || len(u.Bundle.CertPEM) == 0 {
-		return p, nil // 仅本地保留
+		return p, fmt.Errorf("上传服务未配置")
 	}
 	cli := u.Client
 	if cli == nil {
@@ -166,10 +179,11 @@ func (u *Uploader) StageAndTryUpload(jobID, name, typ string, data []byte) (Pend
 	}
 	key, err := parseECKey(u.Bundle.KeyPEM)
 	if err != nil {
-		return p, nil
+		return p, err
 	}
-	if err := u.uploadOne(cli, key, p); err == nil {
-		u.Queue.MarkUploaded(p.SHA256)
+	if err := u.uploadOne(ctx, cli, key, p); err != nil {
+		return p, err
 	}
+	u.Queue.MarkUploaded(p)
 	return p, nil
 }

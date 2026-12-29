@@ -14,6 +14,7 @@ import (
 	"time"
 
 	aiev1 "github.com/ai-employee-platform/gen/go/aie/v1"
+	"github.com/ai-employee-platform/gen/webhookpolicy"
 	"github.com/ai-employee-platform/server/internal/employee"
 	"github.com/ai-employee-platform/server/internal/job"
 	"github.com/ai-employee-platform/server/internal/mcp"
@@ -189,6 +190,10 @@ func (s *Service) ScheduleJob(ctx context.Context, jobID string) (scheduled *job
 	if emp.Status == employee.StatusDisabled {
 		return nil, ErrNotAssignable
 	}
+	restricted := j.Source == job.SourceWebhook
+	if restricted && (emp.DefaultProvider != "codex" || j.WorkflowID != "" || len(j.InputAttachments) != 0) {
+		return nil, errors.New("Webhook 受限执行仅支持 Codex，不允许工作流或附件")
+	}
 	if j.WorkspaceID == "" {
 		j.WorkspaceID = emp.WorkspaceID
 	}
@@ -260,24 +265,26 @@ func (s *Service) ScheduleJob(ctx context.Context, jobID string) (scheduled *job
 	}
 	// 在占用员工前完成凭证和上下文检查；异常由统一出口直接置为失败。
 	var startJob *aiev1.StartJobPayload
-	if s.Pusher != nil && (s.WorkflowMCP != nil || s.MCP != nil) {
+	if restricted {
+		startJob = &aiev1.StartJobPayload{Prompt: j.Prompt, Provider: webhookpolicy.Provider, WorkspaceId: workspaceID, WorkspacePath: workspacePath}
+	} else if s.Pusher != nil && (s.WorkflowMCP != nil || s.MCP != nil) {
 		startJob, err = s.buildStartJobPayload(ctx, j.EmployeeID, j.Prompt, j.WorkspaceID, workspacePath, j.WorkflowID)
 		if err != nil {
 			return j, err
 		}
 	}
-	if startJob != nil && s.FullPusher != nil && s.PrepareCollector != nil {
+	if !restricted && startJob != nil && s.FullPusher != nil && s.PrepareCollector != nil {
 		if err := s.PrepareCollector(ctx, j, emp.OwnerUserID, startJob, s.MCPPublicURL); err != nil {
 			return j, err
 		}
 	}
-	if startJob != nil && s.FullPusher != nil && s.PrepareNotifications != nil {
+	if !restricted && startJob != nil && s.FullPusher != nil && s.PrepareNotifications != nil {
 		if err := s.PrepareNotifications(ctx, j, emp.OwnerUserID, startJob, s.MCPPublicURL); err != nil {
 			return j, err
 		}
 	}
 	var conversationContext string
-	if s.Pusher != nil {
+	if !restricted && s.Pusher != nil {
 		if ctxProvider, ok := s.TaskQueue.(taskQueueContext); ok {
 			conversationContext, err = ctxProvider.ConversationContext(ctx, j.ID)
 			if err != nil {
@@ -311,6 +318,10 @@ func (s *Service) ScheduleJob(ctx context.Context, jobID string) (scheduled *job
 			"session_generation":    emp.SessionGeneration,
 			"reset_session_context": emp.SessionContextResetGeneration == emp.SessionGeneration,
 			"input_attachments":     j.InputAttachments,
+		}
+		if restricted {
+			payload["provider"] = webhookpolicy.Provider
+			payload["reset_session_context"] = true
 		}
 		if conversationContext != "" {
 			payload["conversation_context"] = conversationContext

@@ -13,6 +13,7 @@ type TaskNotice struct {
 	Rule, Source, JobID, Status, Summary string
 	EmployeeID, EmployeeName             string
 	StartedAt, CompletedAt               time.Time
+	Deliveries                           string
 	ChainStopped                         bool
 	Recovered                            bool
 }
@@ -36,6 +37,9 @@ func (s *Service) NotifyTask(ctx context.Context, chatID string, notice TaskNoti
 	}
 	if notice.EmployeeID != "" && notice.EmployeeName == "" {
 		notice.EmployeeName = s.getEmployeeDisplayName(ctx, notice.EmployeeID)
+	}
+	if notice.JobID != "" && s.DeliveryLinks != nil && (notice.Status == "SUCCESS" || notice.Status == "FAILED" || notice.Status == "TIMEOUT" || notice.Status == "BLOCKED") {
+		notice.Deliveries = s.DeliveryLinks(ctx, notice.JobID)
 	}
 	return s.Sender.Send(ctx, Reply{ChatID: chatID, Content: notice.Card().MustJSON()})
 }
@@ -87,6 +91,7 @@ func (n TaskNotice) Card() *Card {
 	source := map[string]string{
 		"cron": "定时任务", "manual": "手动触发", "calendar": "日历任务",
 		"calendar_chain": "日历接续任务", "webhook": "Webhook 触发",
+		"webhook_test": "Webhook 测试投递",
 	}[n.Source]
 	if source == "" && n.Rule != "" {
 		source = "自动化任务"
@@ -112,6 +117,9 @@ func (n TaskNotice) Card() *Card {
 	// 只允许正文 Markdown，避免用户输入或 Agent 输出触发飞书专用标签。
 	result := Markdown("")
 	card.Add(result)
+	if n.Deliveries != "" {
+		card.Add(Markdown(n.Deliveries))
+	}
 	if n.ChainStopped {
 		card.Add(Markdown("**日历任务已中断**，后续条目不会自动执行。"))
 	}

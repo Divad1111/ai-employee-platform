@@ -87,12 +87,13 @@ type CronConfig struct {
 
 // WebhookConfig Webhook 触发配置（密钥仅存引用）。
 type WebhookConfig struct {
-	PathToken       string   `json:"path_token"`
-	AuthModes       []string `json:"auth_modes"` // hmac, bearer（至少一种）
-	SecretRef       string   `json:"secret_ref,omitempty"`
-	BearerRef       string   `json:"bearer_ref,omitempty"`
-	IPAllowlist     []string `json:"ip_allowlist,omitempty"`
-	RateLimitPerMin int      `json:"rate_limit_per_min"`
+	Security        WebhookSecurity `json:"security"`
+	PathToken       string          `json:"path_token"`
+	AuthModes       []string        `json:"auth_modes"` // hmac, bearer（至少一种）
+	SecretRef       string          `json:"secret_ref,omitempty"`
+	BearerRef       string          `json:"bearer_ref,omitempty"`
+	IPAllowlist     []string        `json:"ip_allowlist,omitempty"`
+	RateLimitPerMin int             `json:"rate_limit_per_min"`
 }
 
 // CreateInput 创建规则。
@@ -134,7 +135,8 @@ type FireRequest struct {
 	CalendarItem   *CalendarItem
 	TriggerSource  string
 	IdempotencyKey string
-	Payload        map[string]string
+	Delivery       *WebhookDelivery
+	reviewed       *Run
 }
 
 // Trigger 可扩展触发源接口；Webhook 走 HTTP，不经 Due。

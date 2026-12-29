@@ -39,8 +39,8 @@ import (
 	"github.com/ai-employee-platform/server/internal/reliability"
 	"github.com/ai-employee-platform/server/internal/secret"
 	"github.com/ai-employee-platform/server/internal/session"
-	"github.com/ai-employee-platform/server/internal/workstation"
 	"github.com/ai-employee-platform/server/internal/workspace"
+	"github.com/ai-employee-platform/server/internal/workstation"
 )
 
 type artJobLookup struct{ svc *job.Service }
@@ -67,6 +67,9 @@ func setupArtifactAPI(t *testing.T) (http.Handler, string, *job.Service, *certca
 	jobSvc := job.NewService(job.NewMemoryStore(), auditor, bus)
 	art := artifact.New(artifact.NewMemoryStore(), t.TempDir())
 	art.SetJobLookup(artJobLookup{svc: jobSvc})
+	if err := art.ConfigureOutputs(t.TempDir(), "https://files.example.test", 30); err != nil {
+		t.Fatal(err)
+	}
 	permStore := permission.NewMemoryStore()
 	_ = permission.EnsureDefault(permStore)
 	reg, _, err := registry.New(registry.NewMemoryStore(), "")
@@ -197,6 +200,56 @@ func TestWorkstationUpload_RequiresCertSigAndJobBind(t *testing.T) {
 	}
 }
 
+func TestDeliveryLifecycle(t *testing.T) {
+	h, token, jobs, ca := setupArtifactAPI(t)
+	ws := "WS-d"
+	key, cert := issueWSCert(t, ca, ws)
+	j := mustJob(t, jobs)
+	if err := jobs.BindWorkstation(context.Background(), j.ID, ws); err != nil {
+		t.Fatal(err)
+	}
+	code, body := postWSArtifact(t, h, ws, key, cert, j.ID, "测试 报告.md", "delivery", "# hello")
+	var result struct{ Artifact artifact.Artifact }
+	if code != 201 || json.Unmarshal([]byte(body), &result) != nil || !result.Artifact.Delivery {
+		t.Fatalf("%d %s", code, body)
+	}
+	id := result.Artifact.ID
+	request := func(method, path, share string, auth bool, want int) string {
+		t.Helper()
+		req := httptest.NewRequest(method, path, nil)
+		if auth {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		if share != "" {
+			req.Header.Set("X-AIE-Share", share)
+		}
+		rr := httptest.NewRecorder()
+		h.ServeHTTP(rr, req)
+		if rr.Code != want {
+			t.Fatalf("%s: %d %s", path, rr.Code, rr.Body.String())
+		}
+		return rr.Body.String()
+	}
+	path := "/api/artifacts/" + id
+	var share struct{ URL string }
+	body = request("POST", path+"/share?days=7", "", true, 200)
+	if json.Unmarshal([]byte(body), &share) != nil || !strings.HasPrefix(share.URL, "https://files.example.test/delivery/"+id+"#") {
+		t.Fatal(body)
+	}
+	_, sig, _ := strings.Cut(share.URL, "#")
+	pub := "/api/deliveries/" + id
+	request("GET", pub, "", false, 404)
+	request("GET", pub, sig+"x", false, 404)
+	if request("GET", pub, sig, false, 200) != "# hello" {
+		t.Fatal("unexpected file")
+	}
+	request("DELETE", path, "", true, 204)
+	request("GET", pub, sig, false, 404)
+	if !strings.Contains(request("GET", "/api/artifacts", "", true, 200), `"unavailable":true`) {
+		t.Fatal("expected stale delivery metadata")
+	}
+}
+
 func TestAnonymousUploadRejected(t *testing.T) {
 	h, _, jobs, _ := setupArtifactAPI(t)
 	j := mustJob(t, jobs)
@@ -267,7 +320,11 @@ func postWSArtifact(t *testing.T, h http.Handler, wsID string, key *ecdsa.Privat
 	sum := sha256.Sum256(data)
 	sha := hex.EncodeToString(sum[:])
 	ts := time.Now().UTC().Format(time.RFC3339)
-	payload := strings.Join([]string{"aie-artifact-v1", wsID, ts, jobID, name, sha, strconv.FormatInt(int64(len(data)), 10)}, "\n")
+	signedName := name
+	if typ == "delivery" {
+		signedName = "delivery:" + name
+	}
+	payload := strings.Join([]string{"aie-artifact-v1", wsID, ts, jobID, signedName, sha, strconv.FormatInt(int64(len(data)), 10)}, "\n")
 	sig := signEC(t, key, payload)
 
 	var buf bytes.Buffer

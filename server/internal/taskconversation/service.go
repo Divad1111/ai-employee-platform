@@ -333,6 +333,13 @@ func (s *Service) OnAgentActivity(ctx context.Context, eventID, jobID string, se
 	s.markDirty(c.ID, 0)
 }
 
+// RefreshOutputs updates the original receipt after an offline upload is retried.
+func (s *Service) RefreshOutputs(ctx context.Context, jobID string) {
+	if c, err := s.Store.FindByJob(ctx, jobID); err == nil && c != nil && c.CurrentJobID == jobID && isTerminal(c.Status) {
+		s.markDirty(c.ID, 0)
+	}
+}
+
 // OnJobStatus 把 Job 状态及最终回复写入任务会话历史。
 func (s *Service) OnJobStatus(ctx context.Context, jobID, status, reply string) {
 	if s.Store == nil {
@@ -519,6 +526,9 @@ func (s *Service) refreshCard(ctx context.Context, id string) error {
 			c.DefaultProvider = e.DefaultProvider
 			c.DefaultModel = e.DefaultModel
 		}
+	}
+	if isTerminal(c.Status) && s.Feishu.DeliveryLinks != nil {
+		c.Deliveries = s.Feishu.DeliveryLinks(ctx, c.CurrentJobID)
 	}
 	content := BuildCard(c, messages, activities).MustJSON()
 	if c.CardMessageID == "" {

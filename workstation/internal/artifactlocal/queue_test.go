@@ -21,7 +21,7 @@ func TestStagePendingMarkUploadedAndReload(t *testing.T) {
 	if _, err := os.Stat(p.LocalPath); err != nil {
 		t.Fatal(err)
 	}
-	q.MarkUploaded(p.SHA256)
+	q.MarkUploaded(p)
 	if len(q.PendingUploads()) != 0 {
 		t.Fatal(q.PendingUploads())
 	}

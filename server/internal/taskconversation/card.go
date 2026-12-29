@@ -59,6 +59,9 @@ func buildCardAt(c *Conversation, messages []Message, activities []Activity, now
 	// 先给元信息和操作预留空间。正文保留在一个组件内，避免拆断代码块和表格。
 	result := feishu.Markdown("")
 	card.Add(result)
+	if c.Deliveries != "" {
+		card.Add(feishu.Markdown(c.Deliveries))
+	}
 	if len(prompts) > 0 {
 		card.Add(panel("任务指令", feishu.LimitCardText(strings.Join(prompts, "\n\n"), 3600), !isTerminal(c.Status)))
 	}

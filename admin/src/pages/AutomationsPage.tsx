@@ -7,6 +7,8 @@
 import { FormEvent, type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import './automations.css'
+import { DeliveryDetails, exampleBody, SavedWebhookEditor, WebhookEditor } from './WebhookEditor'
+import { policyOf } from './WebhookSecurity'
 import { apiGet } from '../api/client'
 import {
   Automation,
@@ -307,10 +309,15 @@ function RuleTimeoutEditor({ rule, tab }: { rule: Automation; tab: TabProps }) {
 }
 
 const RUN_LABEL: Record<string, string> = {
+  security_blocked: '安全拦截', pending_review: '待审核', rejected: '审核拒绝',
   triggered: '已触发', job_created: '已创建任务', success: '成功', failed: '失败', blocked: '任务受阻', timeout: '已超时', skipped: '已跳过',
 }
 
-function RunHistory({ id, version = 0 }: { id: string; version?: number }) {
+const RUN_SOURCE: Record<string, string> = {
+  manual: '手动执行', cron: '定时执行', webhook: 'Webhook', webhook_test: '测试投递',
+}
+
+function RunHistory({ id, version = 0, onReviewed }: { id: string; version?: number; onReviewed?: () => void }) {
   const [runs, setRuns] = useState<AutomationRun[]>([])
   const [error, setError] = useState('')
   useEffect(() => {
@@ -329,10 +336,11 @@ function RunHistory({ id, version = 0 }: { id: string; version?: number }) {
       {runs.map((run) => (
         <div key={run.id}>
           <time>{formatDateTime(run.created_at)}</time>
-          <span>{run.trigger_source === 'manual' ? '手动执行' : run.trigger_source === 'cron' ? '定时执行' : 'Webhook'}</span>
+          <span>{RUN_SOURCE[run.trigger_source] || run.trigger_source}</span>
           <strong>{RUN_LABEL[run.status] || run.status}</strong>
           {run.job_id && <Link to={`/jobs/${run.job_id}`}>查看任务</Link>}
           {run.error && <span className="auto-failure">{run.error}</span>}
+          {(run.trigger_source === 'webhook' || run.trigger_source === 'webhook_test') && <DeliveryDetails key={run.status} run={run} onReviewed={onReviewed} />}
         </div>
       ))}
     </div>
@@ -1042,6 +1050,11 @@ function CalendarTab(props: TabProps) {
 }
 
 function WebhookTab(props: TabProps) {
+  const [security, setSecurity] = useState(() => policyOf())
+  const [body, setBody] = useState(exampleBody)
+  const [createdSample, setCreatedSample] = useState<{ id: string; body: string }>()
+  const [historyVersion, setHistoryVersion] = useState(0)
+  useEffect(() => { setHistoryVersion(v => v + 1) }, [props.items])
   const [name, setName] = useState('')
   const [employeeId, setEmployeeId] = useState('')
   const [prompt, setPrompt] = useState('')
@@ -1079,6 +1092,7 @@ function WebhookTab(props: TabProps) {
         timezone: localTimeZone(),
         trigger_config: {
           auth_modes: ['hmac', 'bearer'],
+          security,
           ip_allowlist: ipList
             .split(/[\s,]+/)
             .map((s) => s.trim())
@@ -1094,6 +1108,9 @@ function WebhookTab(props: TabProps) {
         secrets: res.secrets ?? {},
       })
       setExpandedId(res.item.id)
+      setCreatedSample({ id: res.item.id, body })
+      setSecurity(policyOf())
+      setBody(exampleBody)
       props.onMsg('Webhook 已创建，请立即复制下方密钥（刷新后不可再查看明文）')
       setName('')
       setPrompt('')
@@ -1210,10 +1227,8 @@ function WebhookTab(props: TabProps) {
                 required
               />
             </label>
-            <label>
-              <FieldLabel required>Prompt</FieldLabel>
-              <textarea value={prompt} onChange={(e) => setPrompt(e.target.value)} rows={3} required />
-            </label>
+            <WebhookEditor key={createdSample?.id} prompt={prompt} onChange={setPrompt} body={body} onBody={setBody}
+              security={security} onSecurity={setSecurity} />
             <label>
               飞书 Chat ID
               <input value={chatId} onChange={(e) => setChatId(e.target.value)} placeholder="oc_xxx，留空使用员工的飞书绑定" />
@@ -1335,10 +1350,13 @@ function WebhookTab(props: TabProps) {
               {open && (
                 <div className="auto-hook-detail">
                   <RuleTimeoutEditor rule={a} tab={props} />
-                  <div>
+                  {props.canEdit(a) ? (
+                    <SavedWebhookEditor rule={a} initialBody={createdSample?.id === a.id ? createdSample.body : undefined}
+                      onReload={props.onReload} onTest={() => { setRunsOf(a.id); setHistoryVersion(v => v + 1) }} />
+                  ) : <div>
                     <strong>Prompt</strong>
                     <pre className="mono">{a.prompt || '—'}</pre>
-                  </div>
+                  </div>}
                   <div>
                     <strong>飞书 Chat</strong> <span className="mono">{a.notify_chat_id || '默认使用关联员工 (OpenID / 群聊)'}</span>
                   </div>
@@ -1348,10 +1366,11 @@ function WebhookTab(props: TabProps) {
 curl -X POST '${url}' \\
   -H 'Authorization: Bearer <token>' \\
   -H 'X-Idempotency-Key: unique-1' \\
-  -d '{}'
+  -H 'Content-Type: application/json' \\
+  -d '{"order_id":"A-1001","user":{"name":"张三"},"items":[{"name":"键盘","quantity":2}]}'
 
 # HMAC：Signature = hex(hmac_sha256(secret, timestamp + "." + body))
-BODY='{}'
+BODY='{"order_id":"A-1001","user":{"name":"张三"},"items":[{"name":"键盘","quantity":2}]}'
 TS=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 SIG=$(printf '%s' "$TS.$BODY" | openssl dgst -sha256 -hmac '<hmac_secret>' | awk '{print $2}')
 curl -X POST '${url}' \\
@@ -1363,7 +1382,8 @@ curl -X POST '${url}' \\
                   </div>
                 </div>
               )}
-              {runsOf === a.id && <RunHistory id={a.id} />}
+              {runsOf === a.id && <RunHistory id={a.id} version={historyVersion}
+                onReviewed={props.canEdit(a) ? () => setHistoryVersion(v => v + 1) : undefined} />}
             </article>
           )
         })}

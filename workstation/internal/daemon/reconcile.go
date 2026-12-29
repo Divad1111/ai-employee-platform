@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 
 	aiev1 "github.com/ai-employee-platform/gen/go/aie/v1"
+	"github.com/ai-employee-platform/gen/webhookpolicy"
 	"github.com/ai-employee-platform/workstation/internal/providers/codex"
 	"google.golang.org/protobuf/proto"
 )
@@ -143,6 +145,11 @@ func (d *Daemon) monitorOriginal(parent context.Context, r execution) {
 			typ = aiev1.EventType_EVENT_TYPE_JOB_FAILED
 			fields["error"] = result.Err.Error()
 			name = "result-partial.md"
+		} else {
+			if !strings.HasPrefix(r.Session, webhookpolicy.SessionPrefix) {
+				result.Reply = d.ArtUpload.Deliver(ctx, r.Workspace, r.Job, result.Reply)
+			}
+			fields["reply"] = result.Reply
 		}
 		b, _ := json.Marshal(fields)
 		_ = d.Outbox.Enqueue(d.newEvent(r.Job, r.Session, r.Employee, aiev1.EventType_EVENT_TYPE_SESSION_STOPPED, `{"status":"STOPPED"}`))

@@ -5,6 +5,7 @@ import { useSyncExternalStore } from 'react'
 import { BrowserRouter, Navigate, Outlet, Route, Routes } from 'react-router-dom'
 import { AppShell } from '../components/AppShell'
 import { ApprovalsPage } from '../pages/ApprovalsPage'
+import { DeliveryPage } from '../pages/DeliveryPage'
 import { ArtifactsPage } from '../pages/ArtifactsPage'
 import { BackupsPage } from '../pages/backups/BackupsPage'
 import { SecretsPage } from '../pages/SecretsPage'
@@ -53,6 +54,7 @@ export function AppRouter() {
     <BrowserRouter>
       <Routes>
         <Route path="/setup" element={<SetupPage />} />
+        <Route path="/delivery/:id" element={<DeliveryPage />} />
         <Route path="/login" element={<LoginPage />} />
         <Route element={<RequireAuth />}>
           <Route element={<AppShell />}>

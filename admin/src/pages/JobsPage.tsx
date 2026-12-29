@@ -101,6 +101,7 @@ export function JobSourceBadge({ source }: { source?: string }) {
           日历任务
         </span>
       )
+    case 'webhook_reviewed':
     case 'webhook':
       return (
         <span
@@ -511,7 +512,7 @@ export function JobsPage() {
                       to={`/employees/${j.employee_id}`}
                     />
                   </td>
-                  <td>
+                  <td style={{ whiteSpace: 'nowrap' }}>
                     <JobSourceBadge source={j.source} />
                   </td>
                   <td>
@@ -523,7 +524,7 @@ export function JobsPage() {
                   <td style={{ fontSize: '0.82rem', color: 'var(--text-muted)' }}>
                     {formatJobLimit(j.timeout_sec)}
                   </td>
-                  <td>
+                  <td style={{ whiteSpace: 'nowrap' }}>
                     <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
                       {canWrite ? (
                         <button
