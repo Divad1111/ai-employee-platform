@@ -269,6 +269,9 @@ func (s *Service) UpdateProfile(ctx context.Context, owner string, in ProfileInp
 			return errors.New("不支持清除的凭证字段")
 		}
 	}
+	if jiraSite(p.JiraURL) != jiraSite(old.JiraURL) && c.JiraToken != "" && in.Credentials.JiraToken == "" {
+		return errors.New("更换 Jira 站点时请重新填写个人访问令牌")
+	}
 	if in.Credentials.AccessToken != "" {
 		if in.Profile.ExpiresAt == nil || !in.Profile.ExpiresAt.After(time.Now()) {
 			return errors.New("导入用户凭证时需要未来的到期时间")

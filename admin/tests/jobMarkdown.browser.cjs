@@ -32,6 +32,18 @@ const { csp } = require('./browserSecurity.cjs')
     { event_type: 'AGENT_REPLY', payload: { reply } },
     { event_type: 'INQUIRY_RESOLVED', payload: { option_name: '## 同意\n\n- 仅同步 `test`', via: 'web' } },
     { event_type: 'RECOVERY', payload: { reason: '**执行受阻**', message: '**执行受阻**' } },
+    { event_type: 'CREATED', payload: { status: 'CREATED' } },
+    { event_type: 'STATUS', payload: { from: 'CREATED', to: 'QUEUED' } },
+    { event_type: 'STATUS', payload: { from: 'QUEUED', to: 'ASSIGNED', workstation_id: 'worker1' } },
+    { event_type: 'SESSION', payload: { event: 'EVENT_TYPE_SESSION_READY', session_id: 'session_01' } },
+    { event_type: 'STATUS', payload: { from: 'STARTING', to: 'RUNNING' } },
+    { event_type: 'APPROVAL_REQUIRED', payload: { approval_id: 'a1' } },
+    ...['当前计划：检查差异', '正在进行终端命令', '终端命令已完成', '工具调用已完成：read_file',
+      '正在读取文件', '调用工具：read_file', '步骤 3 · 正在调用 read_file', '步骤 3 · read_file 完成 · 1.25 秒',
+      '当前计划：检查差异', '工具调用失败：read_file', '完成核验：已检查差异', '  ']
+      .map(message => ({ event_type: 'AGENT_ACTIVITY', payload: { message } })),
+    { event_type: 'STATUS', payload: { from: 'RUNNING', to: 'SUCCESS', evidence: '已检查差异', message: 'Job executed successfully' } },
+    { event_type: 'SESSION', payload: { event: 'EVENT_TYPE_SESSION_STOPPED' } },
   ].map((event, id) => ({ ...event, id, created_at: '2026-01-01T00:00:00Z' }))
   const browser = await chromium.launch({ channel: process.env.PLAYWRIGHT_CHANNEL || 'chrome', headless: true })
   try {
@@ -76,6 +88,26 @@ const { csp } = require('./browserSecurity.cjs')
     await page.goto(origin + '/jobs/demo')
     assert.equal(await page.locator('.job-prompt h4').textContent(), '核验')
     assert.equal(await page.locator('.job-prompt li strong').textContent(), '检查分支')
+    const compact = page.getByRole('checkbox', { name: '精简模式' })
+    const timeline = page.locator('.job-timeline')
+    assert.ok(await compact.isChecked())
+    const header = page.locator('.panel-header').filter({ has: compact })
+    const box = await header.boundingBox()
+    const label = await header.locator('label').boundingBox()
+    assert.ok(Math.abs(box.x + box.width - label.x - label.width) < 2 && Math.abs(box.y - label.y) < 2)
+    assert.deepEqual(await timeline.locator('.job-tl-head strong').allTextContents(), [
+      '执行过程', '运行中 → 执行失败', 'Agent 回复', '玩家已提交回答', '核实原任务',
+      '任务已创建', '启动中 → 运行中', '等待操作审批', '执行过程', '执行过程', '运行中 → 执行成功',
+    ])
+    assert.equal(await timeline.locator('.job-tl-reply').count(), 1)
+    assert.equal(await timeline.locator('.job-tl-meta, .job-tl-raw-btn').count(), 0)
+    assert.equal(await timeline.getByText('当前计划：检查差异', { exact: true }).count(), 1)
+    assert.equal(await timeline.getByText('工具调用失败：read_file', { exact: true }).count(), 1)
+    assert.equal(await timeline.locator('.is-last .job-tl-labeled').getByText('已检查差异').count(), 1)
+    assert.equal(await timeline.locator('.job-tl-error strong').first().textContent(), '等待授权')
+    await compact.uncheck()
+    assert.equal(await timeline.locator('.job-tl-item').count(), events.length)
+    assert.equal(await timeline.locator('.is-last .job-tl-head strong').textContent(), '会话已停止')
     assert.equal(await page.locator('.job-tl-item.is-neutral .job-tl-note code').textContent(), 'test')
     const failure = page.locator('.job-tl-item.is-danger')
     assert.equal(await failure.locator('.job-tl-error strong').textContent(), '等待授权')
@@ -109,6 +141,9 @@ const { csp } = require('./browserSecurity.cjs')
     }
     await failure.getByRole('button', { name: '原始字段' }).click()
     assert.deepEqual(JSON.parse(await failure.locator('pre.job-tl-raw').textContent()), events[1].payload)
+    await compact.check()
+    assert.equal(await timeline.locator('.job-tl-raw').count(), 0)
+    assert.equal(await timeline.locator('.job-tl-reply').count(), 1)
     await page.setViewportSize({ width: 390, height: 844 })
     for (const wrapper of await page.locator('.md-table').all()) {
       assert.ok(await wrapper.evaluate(el => el.offsetWidth <= el.parentElement.clientWidth))

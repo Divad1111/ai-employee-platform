@@ -94,28 +94,81 @@ function tokenLine(payload: Record<string, string>) {
   return `输入 ${input || 0} / 输出 ${output || 0}${total ? ` / 合计 ${total}` : ''}${agent}${status}${source ? `（${source}）` : ''}`
 }
 
-export function JobTimeline({ events }: { events: JobEvent[] }) {
+// Match the routine progress messages emitted by Codex, ACP and Antigravity.
+// Avoid broad prefixes such as “正在”, which would discard actual progress notes.
+const routineActivity = [
+  /^正在进行(?:终端命令|文件修改|工具调用|网页搜索|图像生成)(?:：[\w./:-]+)?$/,
+  /^(?:终端命令|文件修改|工具调用|网页搜索|图像生成)已完成(?:：[\w./:-]+)?$/,
+  /^(?:准备|正在|已完成：)(?:执行命令|读取文件|修改文件|搜索内容|获取信息|调用工具|处理任务)$/,
+  /^调用工具：[\w./:-]+$/,
+  /^步骤 \d+ · (?:正在调用 \S+|\S+ 完成 · [\d.]+ 秒)$/,
+]
+
+function hasDetails(p: JobEvent['payload']) {
+  return !!(p.error?.trim() || p.reason?.trim() || p.evidence?.trim() || p.reply?.trim() || p.option_name?.trim())
+}
+
+function isHighlight(ev: JobEvent) {
+  const p = ev.payload || {}
+  const message = p.message?.trim()
+  const status = (p.to || p.status || '').toUpperCase()
+  if (hasDetails(p)) return true
+  if (ev.event_type === 'STATUS') {
+    return !!message || p.recovered === 'true' || (!!status && !['QUEUED', 'ASSIGNED', 'STARTING'].includes(status))
+  }
+  if (ev.event_type === 'SESSION') return !!message || status === 'ERROR' || p.event === 'EVENT_TYPE_SESSION_ERROR'
+  if (ev.event_type === 'FEISHU_RECEIPT' && message === '飞书收单卡片已送达') return false
+  if (ev.event_type === 'AGENT_ACTIVITY') return !!message && !routineActivity.some(pattern => pattern.test(message))
+  return !!message || ['CREATED', 'SCHEDULING_BLOCKED', 'RECOVERY'].includes(ev.event_type) ||
+    ev.event_type.startsWith('APPROVAL_') || ev.event_type.startsWith('INQUIRY_')
+}
+
+function highlights(events: JobEvent[]) {
+  const visible: JobEvent[] = []
+  for (const ev of events) {
+    if (!isHighlight(ev)) continue
+    const prev = visible.at(-1)
+    if (prev?.event_type === 'AGENT_ACTIVITY' && !hasDetails(prev.payload)) {
+      const message = prev.payload.message?.trim()
+      if (ev.event_type === 'AGENT_ACTIVITY' && !hasDetails(ev.payload) && message === ev.payload.message?.trim()) continue
+      if (ev.payload?.evidence && message === '完成核验：' + ev.payload.evidence.trim()) visible.pop()
+    }
+    visible.push(ev)
+  }
+  return visible
+}
+
+export function JobTimeline({ events, compact }: { events: JobEvent[]; compact: boolean }) {
   if (!events.length) {
     return <div className="empty-tip">暂无事件轨迹记录</div>
   }
+  const visible = compact ? highlights(events) : events
+  if (!visible.length) return <div className="empty-tip">暂无关键事件，取消精简模式可查看全部记录</div>
   return (
-    <ol className="job-timeline">
-      {events.map((ev, index) => (
-        <TimelineItem key={ev.id} ev={ev} last={index === events.length - 1} />
-      ))}
+    <ol className={compact ? 'job-timeline is-compact' : 'job-timeline'}>
+      {visible.map((ev, index) => {
+        const next = visible[index + 1]
+        // A terminal STATUS and the following AGENT_REPLY carry the same reply.
+        const duplicateReply = compact && ev.event_type === 'STATUS' && next?.event_type === 'AGENT_REPLY' &&
+          ev.payload?.reply === next.payload?.reply
+        return <TimelineItem key={ev.id} ev={ev} last={!next} compact={compact} duplicateReply={duplicateReply} />
+      })}
     </ol>
   )
 }
 
-function TimelineItem({ ev, last }: { ev: JobEvent; last: boolean }) {
+function TimelineItem({ ev, last, compact, duplicateReply }: {
+  ev: JobEvent; last: boolean; compact: boolean; duplicateReply: boolean
+}) {
   const [raw, setRaw] = useState(false)
   const payload = ev.payload || {}
   const tone = eventTone(ev)
-  const reply = payload.reply || ''
+  const title = eventTitle(ev)
+  const reply = duplicateReply ? '' : payload.reply || ''
   const error = payload.error || payload.reason || ''
-  const tokens = tokenLine(payload)
-  const message = payload.message === 'Job executed successfully' ? '任务执行成功' : payload.message
-  const hasRaw = Object.keys(payload).length > 0
+  const tokens = compact ? '' : tokenLine(payload)
+  const message = payload.message === 'Job executed successfully' ? (compact ? '' : '任务执行成功') : payload.message
+  const hasRaw = !compact && Object.keys(payload).length > 0
 
   return (
     <li className={`job-tl-item is-${tone}${last ? ' is-last' : ''}`}>
@@ -124,15 +177,15 @@ function TimelineItem({ ev, last }: { ev: JobEvent; last: boolean }) {
       </div>
       <div className="job-tl-card">
         <div className="job-tl-head">
-          <strong>{eventTitle(ev)}</strong>
+          <strong>{title}</strong>
           <time dateTime={ev.created_at}>{formatDateTime(ev.created_at)}</time>
         </div>
-        <div className="job-tl-meta">
+        {!compact && <div className="job-tl-meta">
           {payload.to ? <StatusBadge status={payload.to === 'UNKNOWN' ? 'JOB_UNKNOWN' : payload.to} /> : null}
           {payload.workstation_id ? <span>工作站 {payload.workstation_id}</span> : null}
           {payload.session_id ? <span>会话 {payload.session_id}</span> : null}
           {payload.agent && !tokens ? <span>Agent {payload.agent}</span> : null}
-        </div>
+        </div>}
         {error ? <div className="job-tl-error"><MarkdownView text={error} /></div> : null}
         {payload.completed_at && <div className="job-tl-note">实际结束时间 {formatDateTime(payload.completed_at)}</div>}
         {payload.evidence && (
@@ -142,7 +195,7 @@ function TimelineItem({ ev, last }: { ev: JobEvent; last: boolean }) {
           </div>
         )}
         {tokens ? <div className="job-tl-note">{tokens}</div> : null}
-        {message && message !== error ? (
+        {message && message !== error && (!compact || message !== title) ? (
           <div className="job-tl-note"><MarkdownView text={message} /></div>
         ) : null}
         {ev.event_type === 'INQUIRY_RESOLVED' && payload.option_name ? (
@@ -151,14 +204,14 @@ function TimelineItem({ ev, last }: { ev: JobEvent; last: boolean }) {
             <MarkdownView text={payload.option_name} />
           </div>
         ) : null}
-        {ev.event_type === 'INQUIRY_RESOLVED' && payload.via ? <div className="job-tl-note">提交方式：{payload.via}</div> : null}
+        {!compact && ev.event_type === 'INQUIRY_RESOLVED' && payload.via ? <div className="job-tl-note">提交方式：{payload.via}</div> : null}
         {reply ? <div className="job-tl-reply"><MarkdownView text={reply} /></div> : null}
         {hasRaw ? (
           <button type="button" className="job-tl-raw-btn" onClick={() => setRaw((v) => !v)}>
             {raw ? '收起原始字段' : '原始字段'}
           </button>
         ) : null}
-        {raw ? <pre className="job-tl-raw">{JSON.stringify(payload, null, 2)}</pre> : null}
+        {hasRaw && raw ? <pre className="job-tl-raw">{JSON.stringify(payload, null, 2)}</pre> : null}
       </div>
     </li>
   )

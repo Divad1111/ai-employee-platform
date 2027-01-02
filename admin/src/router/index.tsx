@@ -16,6 +16,7 @@ import { EmployeesPage } from '../pages/EmployeesPage'
 import { FeishuPage } from '../pages/FeishuPage'
 import { JobDetailPage, JobsPage } from '../pages/JobsPage'
 import { AutomationsPage } from '../pages/AutomationsPage'
+import { JiraTasksPage } from '../pages/JiraTasksPage'
 import { LoginPage } from '../pages/LoginPage'
 import { SetupPage } from '../pages/SetupPage'
 import { SessionsPage } from '../pages/SessionsPage'
@@ -71,6 +72,7 @@ export function AppRouter() {
             <Route path="/jobs" element={<JobsPage />} />
             <Route path="/jobs/:id" element={<JobDetailPage />} />
             <Route path="/automations" element={<AutomationsPage />} />
+            <Route path="/jira-tasks" element={<JiraTasksPage />} />
             <Route path="/sessions" element={<SessionsPage />} />
             <Route path="/feishu" element={<FeishuPage />} />
             <Route path="/mcp-servers" element={<McpServersPage />} />

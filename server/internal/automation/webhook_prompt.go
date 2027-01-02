@@ -261,12 +261,29 @@ func RenderWebhook(prompt string, body []byte, ip string, now time.Time, require
 
 // Test deliveries use the authenticated operator's automation permissions.
 func (s *Service) TestWebhook(ctx context.Context, a *Automation, body []byte, actor, ip string) (*Run, error) {
+	return s.deliverAsUser(ctx, a, body, actor, ip, SourceWebhookTest)
+}
+
+// Jira actions use the authenticated operator and create normal Webhook runs.
+func (s *Service) DeliverJiraWebhook(ctx context.Context, a *Automation, key, link, actor, ip string) (*Run, error) {
+	body, err := json.Marshal(map[string]string{"jira_key": key, "jira_url": link})
+	if err != nil {
+		return nil, err
+	}
+	return s.deliverAsUser(ctx, a, body, actor, ip, TriggerWebhook)
+}
+
+func (s *Service) deliverAsUser(ctx context.Context, a *Automation, body []byte, actor, ip, source string) (*Run, error) {
 	if a.TriggerType != TriggerWebhook || !a.Enabled {
-		return nil, fmt.Errorf("%w: 只能测试已启用的 Webhook", ErrInvalidInput)
+		return nil, fmt.Errorf("%w: 只能投递已启用的 Webhook", ErrInvalidInput)
 	}
 	var cfg WebhookConfig
 	if err := json.Unmarshal(a.TriggerConfig, &cfg); err != nil {
 		return nil, ErrInvalidInput
+	}
+	if source == TriggerWebhook && !ipAllowed(ip, cfg.IPAllowlist) {
+		s.auditWebhookDenied(ctx, a.ID, ip, "ip")
+		return nil, ErrForbiddenWebhook
 	}
 	now := time.Now().UTC()
 	if !s.limiter.allow(cfg.PathToken, cfg.RateLimitPerMin, now) {
@@ -274,9 +291,9 @@ func (s *Service) TestWebhook(ctx context.Context, a *Automation, body []byte, a
 	}
 	delivery, err := RenderWebhook(a.Prompt, body, ip, now, true, cfg.Security)
 	if err != nil {
-		s.invalidWebhook(ctx, a, actor, ip, SourceWebhookTest, err)
+		s.invalidWebhook(ctx, a, actor, ip, source, err)
 		return nil, err
 	}
-	run, _, err := s.Fire(ctx, FireRequest{Automation: a, TriggerSource: SourceWebhookTest, Delivery: delivery}, actor, ip)
+	run, _, err := s.Fire(ctx, FireRequest{Automation: a, TriggerSource: source, Delivery: delivery}, actor, ip)
 	return run, err
 }

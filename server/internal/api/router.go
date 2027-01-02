@@ -307,6 +307,11 @@ func NewRouter(d Deps) http.Handler {
 	mux.HandleFunc("POST /api/scheduler/tick", d.requirePerm("job.write", d.onlyAll("job.write", d.handleSchedulerTick)))
 
 	// Automation（周期 / 日历 / Webhook）
+	mux.HandleFunc("GET /api/jira/settings", d.requireMCPSession(d.handleJiraSettings))
+	mux.HandleFunc("GET /api/jira/filters", d.requireMCPSession(d.handleJiraFilters))
+	mux.HandleFunc("PUT /api/jira/settings", d.requireMCPSession(d.handleJiraSettings))
+	mux.HandleFunc("POST /api/jira/search", d.requireMCPSession(d.handleJiraSearch))
+	mux.HandleFunc("POST /api/automations/{id}/jira", d.requirePerm("automation.write", d.handleJiraWebhook))
 	mux.HandleFunc("GET /api/automations", d.requirePerm("automation.read", d.handleListAutomations))
 	mux.HandleFunc("POST /api/automations", d.requirePerm("automation.write", d.handleCreateAutomation))
 	mux.HandleFunc("GET /api/automations/{id}", d.requirePerm("automation.read", d.handleGetAutomation))

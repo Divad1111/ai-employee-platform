@@ -26,6 +26,7 @@ import {
   IconFolder,
   IconClock,
   IconPlug,
+  IconZap,
 } from './Icons'
 
 type NavItem = {
@@ -67,6 +68,7 @@ const navSections: NavSection[] = [
     items: [
       { to: '/jobs', label: '任务流转中心', icon: IconJobs, perm: 'job.read' },
       { to: '/automations', label: '自动化任务', icon: IconClock, perm: 'automation.read' },
+      { to: '/jira-tasks', label: 'Jira任务', icon: IconZap },
       { to: '/artifacts', label: '任务制品产物', icon: IconPackage, perm: 'job.read' },
       { to: '/approvals', label: '人工审批中心', icon: IconCheckCircle, perm: 'approval.read' },
     ],

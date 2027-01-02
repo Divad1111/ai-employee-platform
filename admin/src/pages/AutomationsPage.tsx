@@ -5,7 +5,7 @@
  * - Webhook：创建后密钥卡片；列表展示鉴权/限流等
  */
 import { FormEvent, type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 import './automations.css'
 import { DeliveryDetails, exampleBody, SavedWebhookEditor, WebhookEditor } from './WebhookEditor'
 import { policyOf } from './WebhookSecurity'
@@ -171,7 +171,8 @@ function describeCron(cfg: Record<string, unknown>): string {
 }
 
 export function AutomationsPage() {
-  const [tab, setTab] = useState<Tab>('cron')
+  const [params] = useSearchParams()
+  const [tab, setTab] = useState<Tab>(params.get('tab') === 'webhook' ? 'webhook' : 'cron')
   return (
     <div className="page auto-page">
       <AutomationPanel key={tab} tab={tab} onSelect={setTab} />

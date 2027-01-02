@@ -69,18 +69,18 @@ func validateBaseURL(raw string) error {
 
 // Never follow redirects with a bearer token. Response bodies and OAuth payloads
 // are deliberately excluded from error messages and audit records.
-func (s *Service) request(ctx context.Context, method, endpoint, bearer string, headers map[string]string, body any) (map[string]any, error) {
+func (s *Service) requestJSON(ctx context.Context, method, endpoint, bearer string, headers map[string]string, body, out any) (int, error) {
 	var reader io.Reader
 	if body != nil {
 		b, err := json.Marshal(body)
 		if err != nil {
-			return nil, err
+			return 0, err
 		}
 		reader = bytes.NewReader(b)
 	}
 	req, err := http.NewRequestWithContext(ctx, method, endpoint, reader)
 	if err != nil {
-		return nil, errors.New("无效上游地址")
+		return 0, errors.New("无效上游地址")
 	}
 	req.Header.Set("Content-Type", "application/json")
 	if bearer != "" {
@@ -91,16 +91,24 @@ func (s *Service) request(ctx context.Context, method, endpoint, bearer string, 
 	}
 	resp, err := s.HTTP.Do(req)
 	if err != nil {
-		return nil, errors.New("上游连接失败或请求超时")
+		return 0, errors.New("上游连接失败或请求超时")
 	}
 	defer resp.Body.Close()
 	b, err := io.ReadAll(io.LimitReader(resp.Body, (16<<20)+1))
 	if err != nil || len(b) > 16<<20 {
-		return nil, errors.New("上游响应过大或读取失败")
+		return 0, errors.New("上游响应过大或读取失败")
 	}
+	if json.Unmarshal(b, out) != nil {
+		return resp.StatusCode, &upstreamError{resp.StatusCode, fmt.Sprintf("上游返回了非 JSON 响应（HTTP %d）", resp.StatusCode)}
+	}
+	return resp.StatusCode, nil
+}
+
+func (s *Service) request(ctx context.Context, method, endpoint, bearer string, headers map[string]string, body any) (map[string]any, error) {
 	var out map[string]any
-	if json.Unmarshal(b, &out) != nil {
-		return nil, &upstreamError{resp.StatusCode, fmt.Sprintf("上游返回了非 JSON 响应（HTTP %d）", resp.StatusCode)}
+	status, err := s.requestJSON(ctx, method, endpoint, bearer, headers, body, &out)
+	if err != nil {
+		return nil, err
 	}
 	code := integer(out, "code", 0)
 	if code == 0 {
@@ -109,8 +117,8 @@ func (s *Service) request(ctx context.Context, method, endpoint, bearer string, 
 	if code == 0 {
 		code = integer(out, "err", 0)
 	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 || code != 0 || out["error"] != nil {
-		return nil, &upstreamError{resp.StatusCode, fmt.Sprintf("上游请求失败（HTTP %d，code=%d），请检查当前身份、授权范围和资源权限", resp.StatusCode, code)}
+	if status < 200 || status >= 300 || code != 0 || out["error"] != nil {
+		return nil, &upstreamError{status, fmt.Sprintf("上游请求失败（HTTP %d，code=%d），请检查当前身份、授权范围和资源权限", status, code)}
 	}
 	return out, nil
 }

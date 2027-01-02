@@ -2065,6 +2065,11 @@ button.auto-chip {
 .job-tl-item.is-danger .job-tl-card { background: #fef2f2; border-color: #fecaca; }
 .job-tl-item.is-success .job-tl-card { background: #f0fdf4; border-color: #bbf7d0; }
 
+.job-timeline.is-compact .job-tl-card {
+  margin-bottom: 0.45rem;
+  padding: 0.55rem 0.8rem;
+}
+
 .job-tl-head {
   display: flex;
   justify-content: space-between;

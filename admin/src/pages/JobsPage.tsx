@@ -634,6 +634,7 @@ export function JobDetailPage() {
   const [job, setJob] = useState<Job | null>(null)
   const [empName, setEmpName] = useState('')
   const [events, setEvents] = useState<JobEvent[]>([])
+  const [compactTimeline, setCompactTimeline] = useState(true)
   const [tokenUsage, setTokenUsage] = useState<TokenUsageView | null>(null)
   const [error, setError] = useState('')
   const [confirmCancel, setConfirmCancel] = useState(false)
@@ -838,11 +839,15 @@ export function JobDetailPage() {
         <div className="panel-header">
           <div>
             <h2>执行轨迹与生命周期时间线 (Timeline)</h2>
-            <p>记录状态迁移、Session 生命周期、Agent 回复与执行输出</p>
+            <p>{compactTimeline ? '显示关键状态、执行说明、审批与回复' : '记录状态迁移、Session 生命周期、Agent 回复与执行输出'}</p>
           </div>
+          <label className="check-row" style={{ alignSelf: 'flex-start', marginLeft: 'auto' }}>
+            <input type="checkbox" checked={compactTimeline} onChange={e => setCompactTimeline(e.target.checked)} />
+            精简模式
+          </label>
         </div>
 
-        <JobTimeline events={events ?? []} />
+        <JobTimeline events={events} compact={compactTimeline} />
       </div>
 
       <ConfirmDialog
